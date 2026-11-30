@@ -18,7 +18,10 @@ from enum import StrEnum
 # Bug fix: the original `^[\w]+` allowed `\w` at position 0, which includes digits — so `123.something`
 # would have routed to EXACT_SYMBOL_LOOKUP (a wasted DB round-trip with no results) instead of
 # HYBRID_SEARCH. Python identifier rules require the first character be `[a-zA-Z_]`.
-_SYMBOL_PATTERN = re.compile(r"^[a-zA-Z_]\w*(\.[a-zA-Z_]\w*)+$")
+# Polyglot qualified symbol pattern: matches dotted paths (pkg.Class.method / mod.fn) AND
+# double-colon paths (crate::mod::fn / ns::Class::method) with >=2 identifier segments, while
+# keeping bare words, URLs, version numbers (1.2.3), and natural-language prose routed to HYBRID_SEARCH.
+_SYMBOL_PATTERN = re.compile(r"^[a-zA-Z_]\w*(?:(?:\.|::)[a-zA-Z_]\w*)+$")
 
 
 class RetrievalRoute(StrEnum):

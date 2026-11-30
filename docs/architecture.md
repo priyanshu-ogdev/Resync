@@ -81,7 +81,7 @@ class KnowledgeRecord(BaseModel):
     source: RecordSource  # compiler_warning, api_diff_tool, changelog_extract
     confidence: float
 ```
-Retrieval uses hybrid reciprocal rank fusion (BM25 + LanceDB dense vectors with FastEmbed `BAAI/bge-small-en-v1.5`), an in-process Cypher graph index ([`Vela-Engineering/kuzu`](https://github.com/Vela-Engineering/kuzu)), and an adaptive complexity router.
+Retrieval uses hybrid reciprocal rank fusion (BM25 + LanceDB dense vectors with FastEmbed `nomic-ai/nomic-embed-text-v1.5-Q`), an in-process Cypher graph index ([`Vela-Engineering/kuzu`](https://github.com/Vela-Engineering/kuzu)), and an adaptive complexity router.
 
 ### Signature-Change Taxonomy & Patch Strategy
 | Change Type | Fix Strategy | Verification Tier |
@@ -112,7 +112,7 @@ Every proposed change receives a decomposed trust score across 4 dimensions:
   - `Streamable HTTP`: Shared team daemon running on Starlette/Uvicorn (`resync serve --transport streamable-http`).
   Target the **2026-07-28 stateless MCP specification core**, which replaces fragile stateful sessions with single-shot request/response and `resultType: "input_required"`. Pair with an Agent Skill (`skills/resync/SKILL.md`) for agents that rely on file-based capability discovery.
 - **Alternatives Rejected**: Bespoke REST APIs per editor (unmaintainable); stdio-only (rules out team servers); stateful legacy MCP (deprecated).
-- **Consequences**: Defensively built tools handle both single-user trusted execution and concurrent HTTP clients.
+- **Consequences**: Defensively built tools handle both single-user trusted execution and concurrent HTTP clients. All five MCP tools accept an optional `repo_root` parameter (and `explain_change` also accepts an optional `ecosystem` hint) so global MCP host setups (`~/.gemini/config/mcp_config.json`, Claude Desktop, Windsurf) can inspect multiple project workspaces without restarting the server process, and fail closed (`CHECK_UNAVAILABLE`) when `.resync/knowledge.lancedb` is missing or unseeded.
 
 <a id="decision-2"></a>
 ### Decision 2: Differential Equivalence Over Test Passes
@@ -139,10 +139,10 @@ Every proposed change receives a decomposed trust score across 4 dimensions:
 ### Decision 5: `resync.toml` as the Single Source of Truth
 - **Context**: Codebases require an auditable mechanism to freeze legacy code and persist migration decisions without perpetual false-positive warnings.
 - **Decision**: Maintain a single root `resync.toml` declaring:
-  - `[[pin]]`: Target version ceilings with mandatory human reasons.
-  - `[[exception]]`: File- or symbol-level upgrade freezes with **mandatory `expires` dates** (to prevent permanent technical debt).
+  - `[[pin]]`: Target version ceilings with mandatory human reasons (matched at package boundaries with PEP 503 hyphen/underscore normalization — e.g. pinning `torch` never suppresses `torchvision`).
+  - `[[exception]]`: File- or symbol-level upgrade freezes with **mandatory `expires` dates** enforced at lookup time (`expires >= date.today()` so stale exemptions automatically lapse).
   - `[[policy]]`: Persisted sync-vs-shift decisions from the Impact Map.
-  Checks execute *prior* to issue generation, eliminating false positives. Inline pragmas (`# resync: pin reason="..."`) provide granular, in-code overrides.
+  Checks execute *prior* to issue generation, eliminating false positives. CLI commands (`resync pin`, `resync unpin`, `resync exception`) and Dashboard actions manage entries declaratively with TOML upsert persistence.
 - **Alternatives Rejected**: Central cloud config service (breaks local version control); exceptions without expiry (creates unmonitored technical debt).
 - **Consequences**: All scanner and verification paths must parse `resync.toml` on startup.
 
@@ -162,7 +162,7 @@ Every proposed change receives a decomposed trust score across 4 dimensions:
 3. **Structured Security Knowledge (Vul-RAG)**: Extracting functional purpose, root cause, and remediation into structured records rather than raw prose chunks significantly boosts retrieval relevance and catches previously unknown vulnerabilities.
 4. **Repository-Level Code Retrieval (RACG)**: Incorporates findings from RepoCoder (iterative retrieve-generate loops), AutoCodeRover/SWE-agent (ReAct-style reflection), and Repoformer (selective retrieval gating).
 5. **Low-VRAM Local Execution**: 
-   - Uses `fastembed` (ONNX Runtime, `BAAI/bge-small-en-v1.5`) for embedding generation, eliminating all PyTorch (`torch`) runtime dependencies from the core server.
+   - Uses `fastembed` (ONNX Runtime, `nomic-ai/nomic-embed-text-v1.5-Q`) for embedding generation, eliminating all PyTorch (`torch`) runtime dependencies from the core server.
    - Leverages llama.cpp with 4-bit quantization (Q4_K_M) for 7B/14B local models within a 6–12GB VRAM envelope, referencing TurboQuant (ICLR 2026, arXiv:2504.19874) for KV-cache rotation.
 
 ---
@@ -184,11 +184,11 @@ Every proposed change receives a decomposed trust score across 4 dimensions:
 
 Testing Resync requires rigorous standards because the system's entire premise is that conventional testing is insufficient:
 
-1. **Unit Tests (276 tests)**: Strict isolation exercising pure logic in `config`, `knowledge`, `patch`, `verification`, and `adapters`.
-2. **Property-Based Tests (Hypothesis)**: Tests of the verification layer itself, generating adversarial inputs against `RuleType` classifiers, `TrustScore` calculations, and `resync.toml` parsing.
-3. **Integration Tests (106 tests)**: Real subprocess execution against real binaries (`ast-grep`, `uv`, local LanceDB/Kùzu stores, and real stdio/HTTP MCP handshakes).
-4. **Adversarial Security Tests**: Asserts correct rejection of slopsquatted package names, malicious lockfiles, and invalid Sigstore attestations.
-5. **Latency Budget Enforcement**: Asserts that real-time MCP gateway tools return within strict latency targets (<200ms p95 on warm local caches).
+1. **Unit Tests**: Strict isolation exercising pure logic in `config`, `knowledge`, `patch`, `verification`, `cli`, `server`, and `adapters`.
+2. **Property-Based Tests (Hypothesis)**: Tests of the verification layer itself (`differential.py` signature generation, `sandbox.py` config invariants).
+3. **Integration Tests**: Real subprocess execution against real binaries (`ast-grep`, `uv`, local LanceDB/Kùzu stores, live PyPI/Sigstore checks, `griffe` + `pip` API diffing, and real stdio/HTTP MCP handshakes).
+4. **Adversarial Security Tests**: Asserts rejection of nonexistent packages, advisory-flagged dependencies, expired exceptions, path traversal, and invalid Sigstore attestations.
+5. **Latency Budget Reality**: Cached `verify_package` (`~0.7ms`) and warm `check_symbol_exists` (`~16ms`) meet `<200ms`; cold LanceDB opens (`~307ms`), cold FastEmbed queries (`~1.4s`), and uncached PyPI/OSV network calls (`~1.45s`) remain optimization targets.
 6. **Code Quality Standards**: 100% compliance with `ruff check`, `ruff format`, and `mypy --strict` across all source modules.
 
 ---
@@ -208,12 +208,13 @@ Testing Resync requires rigorous standards because the system's entire premise i
 
 | Priority | Scope | Implementation Status |
 |:---|:---|:---|
-| **1** | Core loop on Python/ML-stack niche | **Fully Built & Verified** (`griffe`, `pip download`, `ast-grep`) |
-| **2** | Real-time MCP gate (5 production tools) | **Fully Built & Verified** (stdio & Streamable HTTP) |
-| **3** | `resync.toml` pin/exception engine | **Fully Built & Verified** (Pydantic TOML persistence, `AppliedFix` guard) |
-| **4** | Supply-chain provenance gate | **Fully Built & Verified** (PEP 740 attestations + Sigstore) |
-| **5** | Terminal UI & Starlette Review Dashboard | **Fully Built & Verified** (`rich` explainability cards, `/dashboard` web UI) |
-| **6** | Polyglot Language Adapters (7 languages) | **Fully Built & Verified** (Python, Rust, TypeScript, Go, Kotlin, Java, C/C++) |
+| **1** | Core loop on Python/ML-stack niche | **Built & Verified** (`griffe`, zero-dep `pip download`, `ast-grep`, 14 curated `transformers` seeds) |
+| **2** | Real-time MCP gate (5 production tools) | **Built & Verified** (`stdio` & `stateless_http`, `repo_root` override, free-text & `::` routing) |
+| **3** | `resync.toml` pin/exception engine | **Built & Verified** (Pydantic TOML persistence, PEP 503 matching, expiring exceptions, `AppliedFix`) |
+| **4** | Supply-chain provenance gate | **Built & Verified** (`uv` resolver + PEP 740 attestations + Sigstore for PyPI) |
+| **5** | Terminal UI & Starlette Review Dashboard | **Built & Verified** (`rich` explainability cards, `/dashboard` web UI) |
+| **6** | Polyglot Language Adapters (7 languages) | **Partial** (7-language manifest discovery + OSV dep checks + `ast-grep` wrappers built; `extract_api_diff`, `resolve`, and CLI AST symbol scanning are Python-only today) |
+| **7** | Verification Sandboxes, Semantic LLM & Impact Map | **Partial / Placeholder** (Hypothesis signature harness & `llama-server`/Critic wired in tests; `sandbox-runtime` Linux/macOS-only & unwired to MCP; `impact_map/` empty; Kùzu `importers_of` not yet queried) |
 
 ---
 

@@ -183,7 +183,8 @@ def test_mcp_config_merges_into_a_real_pre_existing_file(tmp_path: Path) -> None
     assert "resync" in written["mcpServers"]
 
 
-def test_mcp_config_auto_detects_and_configures_present_agents(tmp_path: Path) -> None:
+def test_mcp_config_auto_detects_and_configures_present_agents(tmp_path: Path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
     cursor_dir = tmp_path / ".cursor"
     cursor_dir.mkdir()
     (cursor_dir / "mcp.json").write_text(json.dumps({"mcpServers": {}}))
@@ -198,7 +199,8 @@ def test_mcp_config_auto_detects_and_configures_present_agents(tmp_path: Path) -
     assert "resync" in written["mcpServers"]
 
 
-def test_mcp_config_auto_all_scaffolds_and_updates_gitignore(tmp_path: Path) -> None:
+def test_mcp_config_auto_all_scaffolds_and_updates_gitignore(tmp_path: Path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
     (tmp_path / ".gitignore").write_text(".vscode/\n.cursor/\n", encoding="utf-8")
 
     runner = CliRunner()
@@ -211,6 +213,7 @@ def test_mcp_config_auto_all_scaffolds_and_updates_gitignore(tmp_path: Path) -> 
     assert (tmp_path / ".zed" / "settings.json").exists()
 
     gitignore_content = (tmp_path / ".gitignore").read_text(encoding="utf-8")
+    assert ".vscode/*" in gitignore_content
     assert "!.vscode/mcp.json" in gitignore_content
     assert "!.cursor/mcp.json" in gitignore_content
 
@@ -244,7 +247,8 @@ def test_mcp_config_scaffold_creates_team_templates(tmp_path: Path) -> None:
     assert "!.vscode/mcp.json" in gitignore_content
 
 
-def test_mcp_config_auto_alias_delegates_cleanly(tmp_path: Path) -> None:
+def test_mcp_config_auto_alias_delegates_cleanly(tmp_path: Path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
     cursor_dir = tmp_path / ".cursor"
     cursor_dir.mkdir()
     (cursor_dir / "mcp.json").write_text(json.dumps({"mcpServers": {}}))

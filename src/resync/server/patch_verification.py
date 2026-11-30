@@ -45,14 +45,14 @@ import ast
 import difflib
 from enum import StrEnum
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
 from resync.config.loader import load as load_config
 from resync.knowledge import store
 from resync.knowledge.schema import KnowledgeRecord, RuleType
-from resync.server.tools import _version_already_changed
+from resync.server.tools import _version_already_changed, lookup_symbol_records
 
 
 class PatchVerificationOutcome(StrEnum):
@@ -82,17 +82,25 @@ class PatchVerificationResult(BaseModel):
     markdown_display: str | None = None
 
 
+def _lines_for_diff(source: str) -> list[str]:
+    if not source:
+        return []
+    return [line if line.endswith("\n") else f"{line}\n" for line in source.splitlines(keepends=True)]
+
+
 def _make_patch_diff(old_source: str, new_source: str) -> str:
     diff_lines = list(
         difflib.unified_diff(
-            old_source.splitlines(keepends=True),
-            new_source.splitlines(keepends=True),
+            _lines_for_diff(old_source),
+            _lines_for_diff(new_source),
             fromfile="before.py",
             tofile="after.py",
         )
     )
     return (
-        "".join(diff_lines) if diff_lines else "--- before.py\n+++ after.py\n@@ -0,0 +0,0 @@\n (no textual difference)"
+        "".join(diff_lines)
+        if diff_lines
+        else "--- before.py\n+++ after.py\n@@ -0,0 +0,0 @@\n (no textual difference)\n"
     )
 
 
@@ -134,7 +142,7 @@ def _enrich_patch_result(
             {
                 "action": "Pin",
                 "title": "Pin symbol",
-                "description": f"Pin '{symbol}' in resync.toml to freeze current call sites.",
+                "description": f"Pin '{symbol}' in resync.toml ([[pin]]) to freeze current call sites.",
                 "command": f"resync pin {symbol}",
             }
         )
@@ -181,7 +189,7 @@ def _enrich_patch_result(
             {
                 "action": "Pin",
                 "title": "Pin symbol",
-                "description": f"Pin '{symbol}' in resync.toml to suppress automated rewriting.",
+                "description": f"Pin '{symbol}' in resync.toml ([[pin]]) to suppress automated rewriting.",
                 "command": f"resync pin {symbol}",
             }
         )
@@ -199,7 +207,9 @@ def _enrich_patch_result(
             {
                 "action": "Sync",
                 "title": "Unpin symbol",
-                "description": f"Unpin '{symbol}' in resync.toml to re-enable automated patch verification.",
+                "description": (
+                    f"Remove '{symbol}' from [[pin]] in resync.toml to re-enable automated patch verification."
+                ),
                 "command": f"resync unpin {symbol}",
             }
         )
@@ -272,9 +282,15 @@ def _enrich_patch_result(
 
 def _referenced_identifiers(source: str) -> tuple[set[str], set[str]]:
     """Real AST inspection, never text/regex — a same-named string literal or comment cannot produce a
-    false match. Returns (keyword-argument names, Name/Attribute identifiers) found anywhere in `source`.
+    false match. Returns (keyword-argument names, Name/Attribute/import-alias identifiers) in `source`.
+
+    Returns empty sets if `source` itself fails to parse so an unparseable `old_source` does not
+    crash an MCP handler checking `new_source`.
     """
-    tree = ast.parse(source)
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return set(), set()
     keywords: set[str] = set()
     identifiers: set[str] = set()
     for node in ast.walk(tree):
@@ -284,35 +300,51 @@ def _referenced_identifiers(source: str) -> tuple[set[str], set[str]]:
             identifiers.add(node.id)
         elif isinstance(node, ast.Attribute):
             identifiers.add(node.attr)
+        elif isinstance(node, ast.alias):
+            for part in node.name.split("."):
+                if part and part != "*":
+                    identifiers.add(part)
+            if node.asname:
+                identifiers.add(node.asname)
     return keywords, identifiers
+
+
+def _check_record_detailed(
+    record: KnowledgeRecord,
+    old_source: str,
+    new_source: str,
+) -> Literal["matched", "mismatch", "premise_absent"] | None:
+    """Return 'matched', 'mismatch', 'premise_absent', or None if `record.rule_type` is uncheckable."""
+    old_keywords, old_identifiers = _referenced_identifiers(old_source)
+    new_keywords, new_identifiers = _referenced_identifiers(new_source)
+
+    if record.rule_type == RuleType.RENAME and record.parameter and record.new_parameter:
+        if record.parameter not in old_keywords:
+            return "premise_absent"
+        has_new = record.new_parameter in new_keywords
+        still_has_old = record.parameter != record.new_parameter and record.parameter in new_keywords
+        return "matched" if (has_new and not still_has_old) else "mismatch"
+
+    if record.rule_type == RuleType.RENAME and record.parameter is None and record.new_symbol:
+        old_trailing_name = record.old_symbol.rsplit(".", 1)[-1].rsplit("::", 1)[-1]
+        new_trailing_name = record.new_symbol.rsplit(".", 1)[-1].rsplit("::", 1)[-1]
+        if old_trailing_name not in old_identifiers:
+            return "premise_absent"
+        has_new = new_trailing_name in new_identifiers
+        still_has_old = old_trailing_name != new_trailing_name and old_trailing_name in new_identifiers
+        return "matched" if (has_new and not still_has_old) else "mismatch"
+
+    return None  # REORDER, MERGE, SPLIT, BEHAVIOR_CHANGE, RETURN_SHAPE_CHANGE, REMOVED_NO_REPLACEMENT
 
 
 def _check_record_reflected(record: KnowledgeRecord, old_source: str, new_source: str) -> bool | None:
     """Returns True if `new_source` structurally reflects `record`'s claimed new identifier, False if it
     parses but clearly doesn't, or None if this `record.rule_type` isn't one this tool can check yet.
-
-    Also sanity-checks `old_source` against the record's claimed *old* identifier — real signal, not just an
-    unused argument: if `old_source` doesn't even contain the old parameter/symbol name, the premise itself
-    (that this record applies to this specific call site) is questionable, and that's folded into the
-    result rather than silently ignored. A caller handing over an unrelated file's `old_source` by mistake
-    is exactly the kind of mismatch this check exists to catch.
     """
-    old_keywords, old_identifiers = _referenced_identifiers(old_source)
-    new_keywords, new_identifiers = _referenced_identifiers(new_source)
-
-    if record.rule_type == RuleType.RENAME and record.parameter and record.new_parameter:
-        old_premise_holds = record.parameter in old_keywords
-        new_reflects_change = record.new_parameter in new_keywords
-        return old_premise_holds and new_reflects_change
-
-    if record.rule_type == RuleType.RENAME and record.parameter is None and record.new_symbol:
-        old_trailing_name = record.old_symbol.rsplit(".", 1)[-1]
-        new_trailing_name = record.new_symbol.rsplit(".", 1)[-1]
-        old_premise_holds = old_trailing_name in old_identifiers
-        new_reflects_change = new_trailing_name in new_identifiers
-        return old_premise_holds and new_reflects_change
-
-    return None  # REORDER, MERGE, SPLIT, BEHAVIOR_CHANGE, RETURN_SHAPE_CHANGE, REMOVED_NO_REPLACEMENT
+    status = _check_record_detailed(record, old_source, new_source)
+    if status is None:
+        return None
+    return status == "matched"
 
 
 def verify_patch_equivalence(
@@ -347,9 +379,19 @@ def verify_patch_equivalence(
         )
         return _enrich_patch_result(res, fully_qualified_symbol, old_source, new_source, pinned_version)
 
-    db = store.connect(store.default_db_path(repo_root))
-    table = store.get_or_create_table(db)
-    candidates = store.exact_symbol_lookup(table, fully_qualified_symbol)
+    db_path = store.default_db_path(repo_root)
+    table = store.open_existing_table(db_path)
+    if table is None or not store.table_has_records(table):
+        res = PatchVerificationResult(
+            outcome=PatchVerificationOutcome.NO_KNOWN_CHANGE,
+            detail=(
+                f"Knowledge store at {db_path} is missing or unseeded — run 'resync seed' first; "
+                f"cannot verify patch equivalence for {fully_qualified_symbol}."
+            ),
+        )
+        return _enrich_patch_result(res, fully_qualified_symbol, old_source, new_source, pinned_version)
+
+    candidates = lookup_symbol_records(table, fully_qualified_symbol)
     applicable = [r for r in candidates if _version_already_changed(pinned_version, r.to_version) is True]
 
     if not applicable:
@@ -360,9 +402,10 @@ def verify_patch_equivalence(
         )
         return _enrich_patch_result(res, fully_qualified_symbol, old_source, new_source, pinned_version)
 
-    checkable_results = [(r, _check_record_reflected(r, old_source, new_source)) for r in applicable]
-    if all(result is None for _, result in checkable_results):
-        rule_types = ", ".join(sorted({r.rule_type.value for r, _ in checkable_results}))
+    detailed_results = [(r, _check_record_detailed(r, old_source, new_source)) for r in applicable]
+    checkable = [(r, status) for r, status in detailed_results if status is not None]
+    if not checkable:
+        rule_types = ", ".join(sorted({r.rule_type.value for r, _ in detailed_results}))
         res = PatchVerificationResult(
             outcome=PatchVerificationOutcome.NOT_STATICALLY_CHECKABLE,
             detail=f"{len(applicable)} known change(s) apply ({rule_types}), but none are rule types this "
@@ -370,7 +413,21 @@ def verify_patch_equivalence(
         )
         return _enrich_patch_result(res, fully_qualified_symbol, old_source, new_source, pinned_version)
 
-    if any(result is True for _, result in checkable_results):
+    mismatched = [r for r, status in checkable if status == "mismatch"]
+    if mismatched:
+        missed_desc = ", ".join(
+            f"{r.parameter} -> {r.new_parameter}"
+            if r.parameter and r.new_parameter
+            else f"{r.old_symbol} -> {r.new_symbol}"
+            for r in mismatched
+        )
+        res = PatchVerificationResult(
+            outcome=PatchVerificationOutcome.DOES_NOT_MATCH_KNOWN_CHANGE,
+            detail=f"new_source parses, but leaves applicable change(s) unpatched or incomplete: {missed_desc}.",
+        )
+        return _enrich_patch_result(res, fully_qualified_symbol, old_source, new_source, pinned_version)
+
+    if any(status == "matched" for _, status in checkable):
         res = PatchVerificationResult(
             outcome=PatchVerificationOutcome.LIKELY_CORRECT,
             detail="new_source structurally reflects the known change's expected identifiers. This is a "
@@ -382,6 +439,6 @@ def verify_patch_equivalence(
     res = PatchVerificationResult(
         outcome=PatchVerificationOutcome.DOES_NOT_MATCH_KNOWN_CHANGE,
         detail="new_source parses, but does not structurally reflect any applicable known change's expected "
-        "identifiers — the patch likely doesn't apply the correct fix.",
+        "identifiers (and old_source did not mention the deprecated symbol/parameter).",
     )
     return _enrich_patch_result(res, fully_qualified_symbol, old_source, new_source, pinned_version)

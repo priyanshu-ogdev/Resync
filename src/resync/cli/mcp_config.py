@@ -273,6 +273,7 @@ def build_entry(
     requires_type_field: bool = False,
     type_value: str | None = None,
     env_key: str | None = "env",
+    env: dict[str, str] | None = None,
     extra_fields: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The generic shape-interpreter every `ClientSpec` (and `resync mcp-config custom`) goes through —
@@ -292,11 +293,10 @@ def build_entry(
         entry["command"] = {"path": command, "args": list(args)}
     else:
         raise ValueError(f"unknown command_style {command_style!r}")
+    if env and env_key:
+        entry[env_key] = dict(env)
     if extra_fields:
         entry.update(extra_fields)
-    # env_key is accepted for symmetry with real specs but no env vars are needed to run `resync serve`
-    # today — an empty env dict would be noise in the generated file, so it's only ever added if truthy.
-    del env_key
     return entry
 
 
@@ -392,7 +392,8 @@ def merge_config(existing: dict[str, Any], client: str, *, name: str = "resync")
     else:
         entry = generate_entry(client, name=name)
 
-    servers = dict(result.get(spec.root_key, {}))
+    existing_servers = result.get(spec.root_key)
+    servers = dict(existing_servers) if isinstance(existing_servers, dict) else {}
     servers[name] = entry
     result[spec.root_key] = servers
     return result
@@ -605,6 +606,18 @@ def detect_agent_config_targets(repo_root: Path, *, all_project_targets: bool = 
             )
         )
 
+    # 9. OpenCode (opencode.json) — configure automatically whenever present in repo
+    if (repo_root / "opencode.json").exists():
+        targets.append(
+            AgentConfigTarget(
+                agent_id="opencode",
+                display_name="OpenCode",
+                path=repo_root / "opencode.json",
+                client_key="opencode",
+                is_global=False,
+            )
+        )
+
     return targets
 
 
@@ -613,6 +626,7 @@ def write_target_config(target: AgentConfigTarget, *, name: str = "resync") -> P
 
     Employs adaptive schema inference if the target file already contains other servers,
     ensuring that dialect conventions (such as type tags or array command styles) are preserved.
+    Refuses to overwrite invalid JSON or non-object JSON files (fail closed).
     """
     path = target.path
     existing: dict[str, Any] = {}
@@ -621,17 +635,24 @@ def write_target_config(target: AgentConfigTarget, *, name: str = "resync") -> P
         if text:
             try:
                 loaded = json.loads(text)
-                if isinstance(loaded, dict):
-                    existing = loaded
-            except json.JSONDecodeError:
-                pass
+            except json.JSONDecodeError as exc:
+                raise ValueError(
+                    f"{path} exists but isn't valid JSON — refusing to overwrite it blindly: {exc}"
+                ) from exc
+            if not isinstance(loaded, dict):
+                raise ValueError(f"{path} exists but its top level isn't a JSON object — refusing to merge into it.")
+            existing = loaded
 
     spec = REGISTRY.get(target.client_key, REGISTRY["claude-code"])
     inferred = infer_client_spec_from_dict(existing) if existing else None
     active_spec = inferred if (inferred is not None and inferred.root_key == spec.root_key) else spec
 
-    result: dict[str, Any] = dict(existing)
-    servers = dict(result.get(active_spec.root_key, {}))
+    result: dict[str, Any] = {}
+    if target.client_key == "opencode" and "$schema" not in existing:
+        result["$schema"] = "https://opencode.ai/config.json"
+    result.update(existing)
+    existing_servers = result.get(active_spec.root_key)
+    servers = dict(existing_servers) if isinstance(existing_servers, dict) else {}
     servers[name] = build_entry(
         command=_resync_command(),
         args=_STDIO_ARGS,
@@ -651,18 +672,21 @@ def write_target_config(target: AgentConfigTarget, *, name: str = "resync") -> P
 
 def ensure_gitignore_unignores(repo_root: Path, targets: list[AgentConfigTarget]) -> list[str]:
     """Inspects repo_root / '.gitignore' to ensure that project-scoped MCP configuration templates
-    are not accidentally ignored by parent-directory wildcard rules (e.g. '.vscode/' or '.cursor/').
+    are not accidentally ignored by parent-directory rules (e.g. '.vscode/' or '.cursor/').
 
-    Appends unignore rules (e.g. '!.vscode/mcp.json') if needed and returns the list of added rules.
+    Rewrites whole-directory ignores like `.vscode/` into `.vscode/*` (because Git never descends into
+    an ignored directory to evaluate `!` negations) and appends unignore rules like `!.vscode/mcp.json`.
     """
     gitignore_path = repo_root / ".gitignore"
     if not gitignore_path.exists():
         return []
 
     content = gitignore_path.read_text(encoding="utf-8")
-    lines = [line.strip() for line in content.splitlines()]
+    raw_lines = content.splitlines()
+    stripped_lines = [line.strip() for line in raw_lines]
 
     added_unignores: list[str] = []
+    rewritten_dir_rules = False
 
     for target in targets:
         if target.is_global:
@@ -676,22 +700,34 @@ def ensure_gitignore_unignores(repo_root: Path, targets: list[AgentConfigTarget]
         if not parent_part:
             continue
 
-        # Check if parent directory is ignored (e.g. ".vscode", ".vscode/", "/.vscode/")
-        is_parent_ignored = any(
-            line in (parent_part, f"{parent_part}/", f"/{parent_part}", f"/{parent_part}/") for line in lines
-        )
+        dir_variants = (parent_part, f"{parent_part}/", f"/{parent_part}", f"/{parent_part}/")
+        glob_variants = (f"{parent_part}/*", f"/{parent_part}/*")
+        is_parent_ignored = any(line in dir_variants or line in glob_variants for line in stripped_lines)
+
+        if is_parent_ignored:
+            # Convert `.vscode/` -> `.vscode/*` so Git actually evaluates `!.vscode/mcp.json`
+            for idx, stripped in enumerate(stripped_lines):
+                if stripped in dir_variants:
+                    prefix = "/" if stripped.startswith("/") else ""
+                    replacement = f"{prefix}{parent_part}/*"
+                    raw_lines[idx] = replacement
+                    stripped_lines[idx] = replacement
+                    rewritten_dir_rules = True
 
         unignore_rule = f"!{rel_path.as_posix()}"
-        if is_parent_ignored and unignore_rule not in lines:
+        if is_parent_ignored and unignore_rule not in stripped_lines and unignore_rule not in added_unignores:
             added_unignores.append(unignore_rule)
 
-    if added_unignores:
-        new_content = content
-        if not new_content.endswith("\n"):
+    if added_unignores or rewritten_dir_rules:
+        new_content = "\n".join(raw_lines)
+        if content.endswith("\n") or not raw_lines:
             new_content += "\n"
-        new_content += "\n# Unignore team-shared MCP configuration templates\n"
-        for rule in added_unignores:
-            new_content += f"{rule}\n"
+        if added_unignores:
+            if not new_content.endswith("\n"):
+                new_content += "\n"
+            new_content += "\n# Unignore team-shared MCP configuration templates\n"
+            for rule in added_unignores:
+                new_content += f"{rule}\n"
         gitignore_path.write_text(new_content, encoding="utf-8")
 
     return added_unignores

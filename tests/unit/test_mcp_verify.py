@@ -174,3 +174,32 @@ def test_verify_client_config_goes_straight_to_tier_b_for_unlisted_clients(
     )
     result = verify_client_config("zed", tmp_path)
     assert result.tier == "B"
+
+
+def test_tier_a_strips_ansi_sequences_and_run_cli_uses_resolved_binary(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from resync.cli.mcp_verify import _run_cli
+
+    monkeypatch.setattr(
+        "resync.cli.mcp_verify._run_cli",
+        lambda *a, **kw: _fake_completed("\x1b[32mresync: ✓ Connected\x1b[0m\n"),
+    )
+    assert _verify_claude_code(tmp_path, "resync", 5.0).status == "verified"
+
+    monkeypatch.setattr(
+        "resync.cli.mcp_verify._run_cli",
+        lambda *a, **kw: _fake_completed("\x1b[32mresync: ready\x1b[0m\n"),
+    )
+    assert _verify_cursor(tmp_path, "resync", 5.0).status == "verified"
+
+    seen_cmd: list[str] = []
+    monkeypatch.setattr("resync.cli.mcp_verify.shutil.which", lambda _b: r"C:\tools\claude.cmd")
+
+    def _fake_subproc(cmd: list[str], **_kw: object) -> object:
+        seen_cmd.extend(cmd)
+        return _fake_completed("")
+
+    monkeypatch.setattr("resync.cli.mcp_verify.subprocess.run", _fake_subproc)
+    _run_cli("claude", ["mcp", "list"], cwd=tmp_path, timeout=5.0)
+    assert seen_cmd[0] == r"C:\tools\claude.cmd"

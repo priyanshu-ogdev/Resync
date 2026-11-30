@@ -8,8 +8,10 @@ the 6-12GB VRAM budget reserved for the actual coding model.
 from __future__ import annotations
 
 import os
+from typing import TYPE_CHECKING
 
-from fastembed import TextEmbedding
+if TYPE_CHECKING:
+    from fastembed import TextEmbedding
 
 MODEL_NAME = os.getenv("RESYNC_EMBEDDING_MODEL", "nomic-ai/nomic-embed-text-v1.5-Q")
 EMBEDDING_DIM = 768  # fixed by the model; used to size the LanceDB vector column in store.py
@@ -37,6 +39,8 @@ def get_model() -> TextEmbedding | None:
         def _init_thread() -> None:
             nonlocal res, exc_raised
             try:
+                from fastembed import TextEmbedding
+
                 try:
                     res = TextEmbedding(model_name=MODEL_NAME, local_files_only=True)
                 except Exception:

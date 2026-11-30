@@ -79,7 +79,10 @@ package versions — see `tests/integration/test_extract_api_diff.py`.
 from __future__ import annotations
 
 import difflib
+import importlib.util
+import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import zipfile
@@ -412,6 +415,23 @@ def extract(
         return records
 
 
+def _resolve_pip_command() -> list[str]:
+    """Locate a working pip command for `pip download --no-deps`.
+
+    Checks the active Python interpreter's `-m pip` first (respecting virtualenvs), then falls back
+    to `pip`/`pip3` on PATH, failing with an actionable error instead of a raw `FileNotFoundError`.
+    """
+    if importlib.util.find_spec("pip") is not None:
+        return [sys.executable, "-m", "pip"]
+    for exe in ("pip", "pip3"):
+        found = shutil.which(exe)
+        if found:
+            return [found]
+    raise RuntimeError(
+        "could not find `pip` (`python -m pip` or `pip` on PATH) to download source distributions for AST diffing"
+    )
+
+
 def _download_and_extract(package: str, version: str, dest: Path) -> Path:
     """`pip download --no-deps` the exact sdist for `package==version` and extract it — the verified-live
     pattern from this module's docstring: no transitive dependencies (no `torch` for `peft`, etc.), because
@@ -421,9 +441,10 @@ def _download_and_extract(package: str, version: str, dest: Path) -> Path:
     root itself (the flat layout, e.g. a bare `package/` directory next to `setup.py`/`pyproject.toml`).
     """
     dest.mkdir(parents=True, exist_ok=True)
+    pip_cmd = _resolve_pip_command()
     proc = subprocess.run(
         [
-            "pip",
+            *pip_cmd,
             "download",
             "--no-deps",
             "--no-binary",

@@ -57,10 +57,11 @@ This document details the complete end-to-end runtime lifecycle of Resync, traci
 
 1. **Agent Interception (Real-Time Prevention)**:
    Before committing to an import or dependency invocation, the coding agent calls Resync's deterministic MCP gate tools:
-   - [`verify_package`](file:///d:/Resync/src/resync/server/tools.py): Verifies package existence, typosquatting risk, and known CVEs.
-   - [`check_symbol_exists`](file:///d:/Resync/src/resync/server/tools.py): Verifies that a function or class exists in the pinned package version.
-   - [`verify_patch_equivalence`](file:///d:/Resync/src/resync/server/patch_verification.py): Confirms deterministic structural equivalence without running unsafe code.
-   - [`explain_change`](file:///d:/Resync/src/resync/server/tools.py): Returns root-cause narrative and remediation pathways.
+   - [`verify_package`](../src/resync/server/tools.py): Verifies package existence, typosquatting risk, and known CVEs.
+   - [`check_symbol_exists`](../src/resync/server/tools.py): Verifies that a function, class, or method exists in the pinned package version (failing closed as `check_unavailable` when `.resync/knowledge.lancedb` has not been seeded yet).
+   - [`verify_patch_equivalence`](../src/resync/server/patch_verification.py): Confirms deterministic AST structural equivalence across call sites and import aliases without executing untrusted code.
+   - [`explain_change`](../src/resync/server/tools.py): Returns root-cause narrative, inferred lockfile version context, decomposed trust scores, and remediation pathways.
+   - [`get_compatibility_report`](../src/resync/server/tools.py): Generates a multi-item compatibility report across packages and symbols.
 
 2. **Structured Negative Feedback**:
    If an import or API call fails verification, Resync returns structured `VerificationResult` output with `suggested_replacement_raw` and trust breakdowns, prompting the agent to self-correct before writing broken code.
@@ -109,8 +110,8 @@ Built using `rich` for crisp, color-coded terminal interfaces:
   - 4 actionable remediation commands:
     - **`[⚡ Sync]`**: Write AST replacement to disk (`resync sync --tier mechanical --apply`).
     - **`[🔄 Shift]`**: Request semantic migration or modernizing adapter.
-    - **`[📌 Pin]`**: Add version ceiling to `resync.toml`.
-    - **`[⏳ Exception]`**: Add temporary policy exception with mandatory expiration.
+    - **`[📌 Pin]`**: Add version ceiling to `resync.toml` (`resync pin <target>` / `resync unpin <target>`).
+    - **`[⏳ Exception]`**: Add temporary policy exception with mandatory expiration (`resync exception <target>`).
 - **`resync explain <target>`**: Terminal deep-dive for any symbol or package showing changelog citations, deprecation paths, and copy-pasteable remediation commands.
 - **`resync doctor`**: System-wide diagnostic matrix verifying all 7 language adapters, package managers, ast-grep binaries, local graph stores, and registry APIs.
 

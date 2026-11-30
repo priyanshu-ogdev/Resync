@@ -333,6 +333,7 @@ def check(
         run_provenance_checks,
         run_symbol_checks,
     )
+    from resync.server.tools import VerificationOutcome
 
     repo_root = repo.resolve()
     console = Console()
@@ -342,14 +343,8 @@ def check(
     from resync.knowledge import store
 
     db_path = store.default_db_path(repo_root)
-    is_store_empty = True
-    if db_path.exists():
-        try:
-            db = store.connect(db_path)
-            table_handle = store.get_or_create_table(db)
-            is_store_empty = len(store.all_records(table_handle)) == 0
-        except Exception:
-            is_store_empty = True
+    table_handle = store.open_existing_table(db_path)
+    is_store_empty = table_handle is None or not store.table_has_records(table_handle)
 
     if is_store_empty:
         console.print(
@@ -361,7 +356,13 @@ def check(
     symbol_findings = run_symbol_checks(repo_root)
 
     actionable_deps = [f for f in dep_findings if is_actionable(f.result.outcome)]
-    actionable_symbols = [f for f in symbol_findings if f.result is not None and is_actionable(f.result.outcome)]
+    actionable_symbols = [
+        f
+        for f in symbol_findings
+        if f.result is not None
+        and is_actionable(f.result.outcome)
+        and not (is_store_empty and f.result.outcome == VerificationOutcome.CHECK_UNAVAILABLE)
+    ]
     unresolved_symbols = [f for f in symbol_findings if f.result is None]
 
     if actionable_deps:
@@ -640,6 +641,34 @@ def _describe_change(record: KnowledgeRecord) -> str:
     return f"{record.old_symbol}: {record.rule_type.value}"
 
 
+def _format_mechanical_trust_panel(record: KnowledgeRecord, ts: Any, *, include_remediation: bool = True) -> str:
+    """Format a decomposed TrustScore summary panel using real `TrustScore` fields."""
+    desc = _describe_change(record)
+    citation = getattr(record, "source_url", None) or getattr(record, "git_commit", None) or record.source.value
+    diff_label = (
+        "n/a (compile check)"
+        if ts.differential_equivalence_passed is None
+        else ("passed" if ts.differential_equivalence_passed else "failed")
+    )
+    critic_label = (
+        "n/a (mechanical)"
+        if ts.critic_pass_approved is None
+        else ("approved" if ts.critic_pass_approved else "rejected")
+    )
+    lines = [
+        f"Change: {desc}",
+        f"Trust Score: {ts.overall:.2f} / 1.00",
+        f"  - Static Rule Match: {ts.static_rule_match:.2f}",
+        f"  - Test Suite Flag: {'passed (sweep baseline)' if ts.test_suite_passed else 'failed'}",
+        f"  - Differential Equivalence: {diff_label}",
+        f"  - Critic Review: {critic_label}",
+        f"  - Source Evidence: {citation}",
+    ]
+    if include_remediation:
+        lines.append(f"Remediation: Automated ast-grep AST rewrite ({record.rule_type.value})")
+    return "\n".join(lines)
+
+
 @app.command()
 def sync(
     repo: Path = typer.Argument(Path("."), help="Repo to run the scheduled correction sweep against"),
@@ -716,15 +745,14 @@ def sync(
     config = load_config(repo_root)
 
     db_path = store.default_db_path(repo_root)
-    if not db_path.exists():
+    table_handle = store.open_existing_table(db_path)
+    if table_handle is None:
         console.print(
             f"[yellow]No knowledge store at {db_path}[/yellow] — nothing to check against. Run against a "
             "repo with a seeded/populated .resync/knowledge.lancedb first."
         )
         raise _typer.Exit(code=0)
 
-    db = store.connect(db_path)
-    table_handle = store.get_or_create_table(db)
     records = store.all_records(table_handle)
     if not records:
         console.print(
@@ -783,18 +811,13 @@ def sync(
 
             console.print("\n[bold]Decomposed Trust Breakdown & Root Causes:[/bold]")
             for rec, ts in matched_records:
-                desc = _describe_change(rec)
-                citation = getattr(rec, "source_url", None) or getattr(rec, "git_commit", None) or rec.source.value
-                exp_text = (
-                    f"Change: {desc}\n"
-                    f"Trust Score: {ts.overall:.2f} / 1.00\n"
-                    f"  - Rule Match: {ts.rule_match:.2f}\n"
-                    f"  - Synthetic Test Suite: {ts.test_suite:.2f}\n"
-                    f"  - Differential Equivalence: {ts.differential_equivalence:.2f}\n"
-                    f"  - Source Citation: {ts.source_citation:.2f} ({citation})\n"
-                    f"Remediation: Automated ast-grep AST rewrite ({rec.rule_type.value})"
+                console.print(
+                    Panel(
+                        _format_mechanical_trust_panel(rec, ts, include_remediation=True),
+                        title=rec.old_symbol,
+                        border_style="cyan",
+                    )
                 )
-                console.print(Panel(exp_text, title=rec.old_symbol, border_style="cyan"))
     else:
         console.print("[green]No mechanical fixes needed.[/green]")
 
@@ -850,6 +873,7 @@ def run(
     from resync.knowledge import store
     from resync.patch import ast_grep_runner
     from resync.patch.taxonomy import PatchStrategy, classify
+    from resync.server.tools import VerificationOutcome
     from resync.verification.tier import evaluate_record_verification
     from resync.verification.trust_score import build_trust_score
 
@@ -859,11 +883,21 @@ def run(
     console.print(f"\n[bold cyan]== Resync Compatibility Engine: Full Sweep ==[/bold cyan] [dim]({repo_root})[/dim]\n")
 
     # 1. Check phase: dependencies and symbols
+    db_path = store.default_db_path(repo_root)
+    db_tbl = store.open_existing_table(db_path)
+    is_store_empty = db_tbl is None or not store.table_has_records(db_tbl)
+
     dep_findings = run_dependency_checks(repo_root)
     symbol_findings = run_symbol_checks(repo_root)
 
     actionable_deps = [f for f in dep_findings if is_actionable(f.result.outcome)]
-    actionable_symbols = [f for f in symbol_findings if f.result is not None and is_actionable(f.result.outcome)]
+    actionable_symbols = [
+        f
+        for f in symbol_findings
+        if f.result is not None
+        and is_actionable(f.result.outcome)
+        and not (is_store_empty and f.result.outcome == VerificationOutcome.CHECK_UNAVAILABLE)
+    ]
 
     if actionable_deps:
         table = Table(title="Dependency issues")
@@ -992,17 +1026,13 @@ def run(
         if explain:
             console.print("\n[bold]Decomposed Trust Breakdown & Fix Details:[/bold]")
             for rec, ts in matched_recs:
-                desc = _describe_change(rec)
-                citation = getattr(rec, "source_url", None) or getattr(rec, "git_commit", None) or rec.source.value
-                exp_text = (
-                    f"Change: {desc}\n"
-                    f"Trust Score: {ts.overall:.2f} / 1.00\n"
-                    f"  - Rule Match: {ts.rule_match:.2f}\n"
-                    f"  - Synthetic Test Suite: {ts.test_suite:.2f}\n"
-                    f"  - Differential Equivalence: {ts.differential_equivalence:.2f}\n"
-                    f"  - Source Citation: {ts.source_citation:.2f} ({citation})"
+                console.print(
+                    Panel(
+                        _format_mechanical_trust_panel(rec, ts, include_remediation=False),
+                        title=rec.old_symbol,
+                        border_style="cyan",
+                    )
                 )
-                console.print(Panel(exp_text, title=rec.old_symbol, border_style="cyan"))
         if apply:
             console.print("\n[bold green]Resync run complete: fixes applied successfully to disk.[/bold green]\n")
         else:
@@ -1433,10 +1463,9 @@ def doctor(
 
     # 5. Knowledge Store
     db_path = store.default_db_path(repo_root)
-    if db_path.exists():
+    tbl = store.open_existing_table(db_path)
+    if tbl is not None:
         try:
-            db = store.connect(db_path)
-            tbl = store.get_or_create_table(db)
             records = store.all_records(tbl)
             if records:
                 table.add_row("Knowledge Store", "[green]PASS[/green]", f"{len(records)} record(s) in {db_path.name}")
@@ -1499,25 +1528,44 @@ def doctor(
     else:
         table.add_row("Project Manifest", "[yellow]WARN[/yellow]", "No project manifests found")
 
-    # 7. AI Agent Integrations
-    targets = detect_agent_config_targets(repo_root, all_project_targets=True)
+    # 7. AI Agent Integrations (workspace templates + detected global host configs)
+    seen_agent_ids: set[str] = set()
+    targets = []
+    for target in (
+        *detect_agent_config_targets(repo_root, all_project_targets=False),
+        *detect_agent_config_targets(repo_root, all_project_targets=True),
+    ):
+        if target.agent_id not in seen_agent_ids:
+            seen_agent_ids.add(target.agent_id)
+            targets.append(target)
+
     active_agents: list[str] = []
+    has_project_agent = False
     for target in targets:
         if target.path.exists():
             try:
-                data = json.loads(target.path.read_text(encoding="utf-8"))
+                raw_text = target.path.read_text(encoding="utf-8").strip()
+                if not raw_text:
+                    continue
+                data = json.loads(raw_text)
+                if not isinstance(data, dict):
+                    continue
                 spec = REGISTRY.get(target.client_key)
                 root_key = spec.root_key if spec else "mcpServers"
-                servers = data.get(root_key, {})
-                if "resync" in servers:
+                servers = data.get(root_key)
+                if isinstance(servers, dict) and "resync" in servers:
                     active_agents.append(target.display_name)
+                    if not target.is_global:
+                        has_project_agent = True
             except Exception:
                 pass
+
+    if not has_project_agent:
+        needs_mcp_scaffold = True
 
     if active_agents:
         table.add_row("Agent Configs", "[green]PASS[/green]", f"Configured for: {', '.join(active_agents)}")
     else:
-        needs_mcp_scaffold = True
         table.add_row(
             "Agent Configs",
             "[yellow]WARN[/yellow]",
@@ -1602,6 +1650,82 @@ def doctor(
         if needs_mcp_scaffold and Confirm.ask(mcp_prompt, default=True, console=console):
             targets_scaffolded, _ = scaffold_project_mcp_templates(repo_root)
             console.print(f"[green]Configured {len(targets_scaffolded)} templates.[/green]")
+
+
+@app.command()
+def pin(
+    target: str = typer.Argument(..., help="Package name or qualified symbol prefix to pin in resync.toml"),
+    max_version: str = typer.Option("999.0.0", "--max-version", "-m", help="Maximum allowed version ceiling"),
+    reason: str = typer.Option("Pinned via resync CLI", "--reason", "-r", help="Audit rationale for pinning"),
+    repo: Path = typer.Option(Path("."), "--repo", help="Repo containing resync.toml"),
+) -> None:
+    """Pin a package or symbol in resync.toml so Resync suppresses upgrades and automated rewrites."""
+    from rich.console import Console
+
+    from resync.config.loader import persist_pin
+    from resync.config.schema import Pin
+
+    repo_root = repo.resolve()
+    pkg = target.split(".", 1)[0] if ("." in target and ":" not in target and not target.startswith("@")) else target
+    persist_pin(repo_root, Pin(package=pkg, max_version=max_version, reason=reason))
+    Console().print(f"[green]Pinned '{pkg}' (max_version={max_version}) in {repo_root / 'resync.toml'}.[/green]")
+
+
+@app.command()
+def unpin(
+    target: str = typer.Argument(..., help="Package name or symbol prefix to remove from [[pin]] in resync.toml"),
+    repo: Path = typer.Option(Path("."), "--repo", help="Repo containing resync.toml"),
+) -> None:
+    """Remove a [[pin]] entry from resync.toml to re-enable compatibility checks."""
+    import typer as _typer
+    from rich.console import Console
+
+    from resync.config.loader import remove_pin
+
+    repo_root = repo.resolve()
+    console = Console()
+    pkg = target.split(".", 1)[0] if ("." in target and ":" not in target and not target.startswith("@")) else target
+    removed = remove_pin(repo_root, pkg) or (pkg != target and remove_pin(repo_root, target))
+    if not removed:
+        console.print(f"[yellow]No active [[pin]] matched '{target}' in {repo_root / 'resync.toml'}.[/yellow]")
+        raise _typer.Exit(code=1)
+    console.print(f"[green]Unpinned '{target}' from {repo_root / 'resync.toml'}.[/green]")
+
+
+@app.command()
+def exception(
+    path: str = typer.Argument(..., help="File path or symbol name to exempt temporarily in resync.toml"),
+    reason: str = typer.Option(
+        "Temporary exception recorded via resync CLI", "--reason", "-r", help="Audit rationale for the exemption"
+    ),
+    days: int = typer.Option(
+        90, "--days", min=1, help="Days until mandatory re-review expiry (when --expires omitted)"
+    ),
+    expires: str | None = typer.Option(None, "--expires", help="Explicit expiry date (YYYY-MM-DD)"),
+    repo: Path = typer.Option(Path("."), "--repo", help="Repo containing resync.toml"),
+) -> None:
+    """Record a time-bound [[exception]] with a mandatory expiry date in resync.toml."""
+    from datetime import date, timedelta
+
+    import typer as _typer
+    from rich.console import Console
+
+    from resync.config.loader import persist_exception
+    from resync.config.schema import Exception_
+
+    console = Console()
+    repo_root = repo.resolve()
+    try:
+        expiry_date = date.fromisoformat(expires) if expires else date.today() + timedelta(days=days)
+    except ValueError as exc:
+        console.print(f"[red]Invalid --expires date '{expires}' (expected YYYY-MM-DD): {exc}[/red]")
+        raise _typer.Exit(code=2) from exc
+
+    persist_exception(repo_root, Exception_(path=path, reason=reason, expires=expiry_date))
+    console.print(
+        f"[green]Recorded exception for '{path}' (expires {expiry_date.isoformat()}) "
+        f"in {repo_root / 'resync.toml'}.[/green]"
+    )
 
 
 if __name__ == "__main__":

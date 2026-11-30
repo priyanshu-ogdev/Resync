@@ -6,10 +6,48 @@ must happen before a potential issue is flagged, not after.
 
 from __future__ import annotations
 
+import re
 from datetime import date
 from typing import Literal
 
 from pydantic import BaseModel, Field
+
+_SYMBOL_BOUNDARY_RE = re.compile(r"(?:\.|::|:|/)")
+
+
+def _normalize_pkg_token(name: str) -> str:
+    """Normalize package tokens per PEP 503 hyphen/underscore/case folding."""
+    return name.strip().lower().replace("_", "-")
+
+
+def _matches_pin(pin_package: str, target: str) -> bool:
+    pin_clean = pin_package.strip()
+    target_clean = target.strip()
+    if not pin_clean or not target_clean:
+        return False
+
+    if _normalize_pkg_token(pin_clean) == _normalize_pkg_token(target_clean):
+        return True
+
+    parts = _SYMBOL_BOUNDARY_RE.split(target_clean, maxsplit=1)
+    if len(parts) > 1 and _normalize_pkg_token(parts[0]) == _normalize_pkg_token(pin_clean):
+        return True
+
+    pin_lower = pin_clean.lower()
+    target_lower = target_clean.lower()
+    return any(target_lower.startswith(f"{pin_lower}{sep}") for sep in (".", "::", ":", "/"))
+
+
+def _matches_exception(exc_path: str, candidate: str) -> bool:
+    exc_norm = exc_path.strip().replace("\\", "/")
+    cand_norm = candidate.strip().replace("\\", "/")
+    if not exc_norm or not cand_norm:
+        return False
+    if exc_norm == cand_norm:
+        return True
+    exc_lower = exc_norm.lower()
+    cand_lower = cand_norm.lower()
+    return any(cand_lower.startswith(f"{exc_lower}{sep}") for sep in (".", "/"))
 
 
 class ProjectConfig(BaseModel):
@@ -102,15 +140,23 @@ class ResyncConfig(BaseModel):
     policy: list[Policy] = Field(default_factory=list)
     applied: list[AppliedFix] = Field(default_factory=list)
 
-    def is_pinned_or_frozen(self, symbol: str) -> bool:
+    def is_pinned_or_frozen(self, symbol: str, *, file: str | None = None) -> bool:
         """The single check every code path must run before flagging a symbol as an issue.
 
         Checking this *before* raising a finding — not filtering findings after the fact — is what keeps
         intentionally-frozen code out of the trust dashboard entirely, per docs/architecture.md#decision-5.
+        Expired `[[exception]]` entries (`expires < today`) are ignored so forced re-review dates hold.
         """
-        return any(p.package == symbol or symbol.startswith(p.package) for p in self.pin) or any(
-            e.path == symbol for e in self.exception
-        )
+        if any(_matches_pin(p.package, symbol) for p in self.pin):
+            return True
+
+        today = date.today()
+        active_exceptions = [e for e in self.exception if e.expires >= today]
+        if any(_matches_exception(e.path, symbol) for e in active_exceptions):
+            return True
+        if file is not None and any(_matches_exception(e.path, file) for e in active_exceptions):
+            return True
+        return False
 
     def policy_for(self, symbol: str, change_type: str) -> Policy | None:
         return next(

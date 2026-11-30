@@ -3,12 +3,12 @@ record with no actual target (no changed new_symbol, no parameter/new_parameter 
 silently, with the breakage only surfacing several layers downstream inside ast_grep_runner.py. See
 schema.py's docstring."""
 
-from datetime import date
+from datetime import date, timedelta
 
 import pytest
 from pydantic import ValidationError
 
-from resync.config.schema import AppliedFix, ResyncConfig
+from resync.config.schema import AppliedFix, Exception_, Pin, ResyncConfig
 from resync.knowledge.schema import KnowledgeRecord, RecordSource, RuleType
 
 
@@ -126,3 +126,32 @@ def test_already_applied_normalizes_path_separators_across_os() -> None:
         "reorder",
         "abc12345",
     )
+
+
+def test_is_pinned_or_frozen_respects_boundaries_normalization_and_expiry() -> None:
+    today = date.today()
+    config = ResyncConfig(
+        pin=[
+            Pin(package="torch", max_version="2.5.0", reason="gpu"),
+            Pin(package="huggingface-hub", max_version="0.24.0", reason="pinned"),
+        ],
+        exception=[
+            Exception_(path="expired.Symbol", reason="old", expires=today - timedelta(days=1)),
+            Exception_(path="active.Symbol", reason="ok", expires=today + timedelta(days=30)),
+            Exception_(path="src/legacy/mod.py", reason="file exception", expires=today + timedelta(days=10)),
+        ],
+    )
+    assert config.is_pinned_or_frozen("torch") is True
+    assert config.is_pinned_or_frozen("torch.nn.Linear") is True
+    assert config.is_pinned_or_frozen("torchvision") is False
+    assert config.is_pinned_or_frozen("torchvision.models.resnet18") is False
+
+    # PEP 503 hyphen/underscore folding
+    assert config.is_pinned_or_frozen("huggingface_hub") is True
+    assert config.is_pinned_or_frozen("huggingface_hub.hf_hub_download") is True
+
+    # Exception expiry and file normalization
+    assert config.is_pinned_or_frozen("expired.Symbol") is False
+    assert config.is_pinned_or_frozen("active.Symbol") is True
+    assert config.is_pinned_or_frozen("other.Call", file="src\\legacy\\mod.py") is True
+    assert config.is_pinned_or_frozen("other.Call", file="src/clean/mod.py") is False

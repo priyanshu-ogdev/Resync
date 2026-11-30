@@ -43,7 +43,7 @@ Thumbs.db
 desktop.ini
 ehthumbs.db
 .idea/
-.vscode/
+.vscode/*
 *.swp
 *~
 *.bak

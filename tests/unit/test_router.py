@@ -28,3 +28,11 @@ def test_whitespace_is_stripped_before_matching() -> None:
 def test_leading_digit_non_symbol_routes_to_hybrid_search() -> None:
     assert route("123.something") == RetrievalRoute.HYBRID_SEARCH
     assert route("123.456.789") == RetrievalRoute.HYBRID_SEARCH
+
+
+def test_polyglot_double_colon_symbols_route_to_exact_lookup() -> None:
+    assert route("crate::foo::bar") == RetrievalRoute.EXACT_SYMBOL_LOOKUP
+    assert route("std::vec::Vec") == RetrievalRoute.EXACT_SYMBOL_LOOKUP
+    assert route("serde::old_fn") == RetrievalRoute.EXACT_SYMBOL_LOOKUP
+    assert route("a.:b") == RetrievalRoute.HYBRID_SEARCH
+    assert route("https://example.com") == RetrievalRoute.HYBRID_SEARCH

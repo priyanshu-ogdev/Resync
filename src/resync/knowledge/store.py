@@ -17,16 +17,16 @@ with more than one associated record (e.g. two different parameters renamed acro
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
-
-import lancedb
-from lancedb.pydantic import LanceModel, Vector
-from lancedb.rerankers import RRFReranker
+from typing import TYPE_CHECKING, Any
 
 from resync.knowledge.embeddings import EMBEDDING_DIM, embed_document, embed_query
 from resync.knowledge.schema import KnowledgeRecord, RecordSource, RuleType
 
+if TYPE_CHECKING:
+    import lancedb
+
 TABLE_NAME = "knowledge_records"
+_ROW_SCHEMA_CACHE: Any = None
 
 
 def default_db_path(repo_root: Path) -> Path:
@@ -53,35 +53,33 @@ def _escape_sql_literal(value: str) -> str:
     return value.replace("'", "''")
 
 
-class _KnowledgeRecordRow(LanceModel):
-    """The LanceDB-native mirror of KnowledgeRecord. Kept as a separate class rather than making
-    KnowledgeRecord itself a LanceModel: KnowledgeRecord is the domain schema used everywhere in this
-    codebase (docs/architecture.md#knowledge-layer); this is purely a storage-layer concern (the vector
-    column and the FTS-indexed search_text column don't belong on the domain model). Optional domain fields
-    are stored as empty strings/lists, not nulls — LanceModel/Arrow round-tripping of Optional columns wasn't
-    independently verified, and empty-as-sentinel is a known-safe pattern given _from_row/_to_row handle the
-    conversion explicitly in one place.
+def _get_row_schema() -> Any:
+    """Lazily construct the LanceModel schema so importing store.py does not import lancedb/pyarrow."""
+    global _ROW_SCHEMA_CACHE
+    if _ROW_SCHEMA_CACHE is None:
+        from lancedb.pydantic import LanceModel, Vector
 
-    old_param_order/new_param_order were added alongside KnowledgeRecord's REORDER support — kept in sync
-    with the domain schema deliberately, since letting the storage layer silently drop fields the domain
-    model added would be exactly the kind of quiet data loss this project exists to catch in other tools.
-    """
+        class _KnowledgeRecordRow(LanceModel):
+            """The LanceDB-native mirror of KnowledgeRecord."""
 
-    package: str
-    ecosystem: str
-    old_symbol: str
-    new_symbol: str
-    parameter: str
-    new_parameter: str
-    old_param_order: list[str]
-    new_param_order: list[str]
-    from_version: str
-    to_version: str
-    rule_type: str
-    source: str
-    confidence: float
-    search_text: str
-    vector: Vector(EMBEDDING_DIM)  # type: ignore[valid-type]
+            package: str
+            ecosystem: str
+            old_symbol: str
+            new_symbol: str
+            parameter: str
+            new_parameter: str
+            old_param_order: list[str]
+            new_param_order: list[str]
+            from_version: str
+            to_version: str
+            rule_type: str
+            source: str
+            confidence: float
+            search_text: str
+            vector: Vector(EMBEDDING_DIM)  # type: ignore[valid-type]
+
+        _ROW_SCHEMA_CACHE = _KnowledgeRecordRow
+    return _ROW_SCHEMA_CACHE
 
 
 def _to_row(record: KnowledgeRecord) -> dict[str, Any]:
@@ -133,7 +131,24 @@ def _from_row(row: dict[str, Any]) -> KnowledgeRecord:
 
 
 def connect(db_path: Path) -> lancedb.DBConnection:
+    import lancedb
+
     return lancedb.connect(str(db_path))
+
+
+def open_existing_table(db_path: Path) -> lancedb.table.Table | None:
+    """Open an existing knowledge table without creating an empty database directory as a side effect."""
+    if not db_path.exists():
+        return None
+    db = connect(db_path)
+    if TABLE_NAME not in db.list_tables().tables:
+        return None
+    return db.open_table(TABLE_NAME)
+
+
+def table_has_records(table: lancedb.table.Table) -> bool:
+    """Return True if the table holds at least one KnowledgeRecord."""
+    return bool(table.search().limit(1).to_list())
 
 
 def get_or_create_table(db: lancedb.DBConnection) -> lancedb.table.Table:
@@ -148,9 +163,11 @@ def get_or_create_table(db: lancedb.DBConnection) -> lancedb.table.Table:
     genuinely a little pointed, given this project exists to catch exactly this kind of deprecation drift in
     other people's code and had it sitting unnoticed in its own.
     """
+    import lancedb
+
     if TABLE_NAME in db.list_tables().tables:
         return db.open_table(TABLE_NAME)
-    table = db.create_table(TABLE_NAME, schema=_KnowledgeRecordRow, mode="create")
+    table = db.create_table(TABLE_NAME, schema=_get_row_schema(), mode="create")
     table.create_index("search_text", config=lancedb.index.FTS())
     return table
 
@@ -202,6 +219,8 @@ def hybrid_search(table: lancedb.table.Table, query: str, limit: int = 5) -> lis
     every other retrieval technique in this project sits on top of. Vector and text are passed explicitly
     (rather than relying on a table-bound embedding function) since embeddings are computed externally
     via fastembed — this is LanceDB's documented pattern for exactly that case, not a workaround."""
+    from lancedb.rerankers import RRFReranker
+
     results = (
         table.search(query_type="hybrid")
         .vector(embed_query(query))

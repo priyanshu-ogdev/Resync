@@ -132,20 +132,59 @@ class VerificationResult(BaseModel):
     """Rich Markdown card representation with visual badges, formatting, and options."""
 
 
+def _install_command_for_ecosystem(package: str, ecosystem: str, latest_version: str | None) -> str:
+    eco = ecosystem.lower().strip()
+    if eco == "pypi":
+        return f"uv add {package}=={latest_version}" if latest_version else f"uv add {package}"
+    if eco == "npm":
+        return f"npm install {package}@{latest_version}" if latest_version else f"npm install {package}"
+    if eco == "crates":
+        return f"cargo add {package}@{latest_version}" if latest_version else f"cargo add {package}"
+    if eco == "go":
+        if latest_version:
+            ver_tag = latest_version if latest_version.startswith(("v", "V")) else f"v{latest_version}"
+            return f"go get {package}@{ver_tag}"
+        return f"go get {package}"
+    if eco == "rubygems":
+        return f"gem install {package} -v {latest_version}" if latest_version else f"gem install {package}"
+    if eco == "nuget":
+        return (
+            f"dotnet add package {package} --version {latest_version}"
+            if latest_version
+            else f"dotnet add package {package}"
+        )
+    if eco == "packagist":
+        return f"composer require {package}:{latest_version}" if latest_version else f"composer require {package}"
+    if eco == "pub":
+        return f"dart pub add {package}"
+    if eco == "hex":
+        return (
+            f"Add {{:{package}, '~> {latest_version}'}} to mix.exs" if latest_version else f"Add :{package} to mix.exs"
+        )
+    if eco == "maven":
+        return f"Add {package}:{latest_version or 'LATEST'} to pom.xml or build.gradle"
+    return f"{eco} add {package}"
+
+
 def _make_package_options(
     package: str,
     outcome: VerificationOutcome,
     latest_version: str | None = None,
+    ecosystem: str = "pypi",
 ) -> list[dict[str, str]]:
     options: list[dict[str, str]] = []
     if outcome == VerificationOutcome.OK:
-        ver_str = f"=={latest_version}" if latest_version else ""
+        ver_str = (
+            f"=={latest_version}"
+            if (latest_version and ecosystem.lower().strip() == "pypi")
+            else (f"@{latest_version}" if latest_version else "")
+        )
         options.append(
             {
                 "action": "Sync",
                 "title": "Add to dependencies",
                 "description": f"Add verified package '{package}{ver_str}' to project manifest.",
-                "command": f"uv add {package}{ver_str}",
+                "command": _install_command_for_ecosystem(package, ecosystem, latest_version),
             }
         )
     elif outcome == VerificationOutcome.ADVISORY_FLAGGED:
@@ -153,15 +192,15 @@ def _make_package_options(
             {
                 "action": "Shift",
                 "title": "Evaluate secure alternative",
-                "description": f"Look up alternative libraries or wait for a patched release of '{package}'.",
-                "command": f"resync search-alt {package}",
+                "description": f"Look up alternative versions or resolve constraints for '{package}'.",
+                "command": f"resync resolve {package}" if ecosystem.lower().strip() == "pypi" else "resync dashboard",
             }
         )
         options.append(
             {
                 "action": "Pin",
                 "title": "Pin existing version",
-                "description": f"Temporarily pin '{package}' in resync.toml to bypass gates while testing.",
+                "description": f"Temporarily pin '{package}' in resync.toml ([[pin]]) to bypass gates while testing.",
                 "command": f"resync pin {package}",
             }
         )
@@ -169,7 +208,7 @@ def _make_package_options(
             {
                 "action": "Exception",
                 "title": "Acknowledge advisory exception",
-                "description": f"Add a formal security exception in resync.toml for '{package}'.",
+                "description": f"Add a formal [[exception]] with an expiry date in resync.toml for '{package}'.",
                 "command": f"resync exception {package}",
             }
         )
@@ -178,7 +217,9 @@ def _make_package_options(
             {
                 "action": "Shift",
                 "title": "Check package spelling / registry",
-                "description": f"Verify package name '{package}' on PyPI / npm or check private index configuration.",
+                "description": (
+                    f"Verify package name '{package}' on {ecosystem} registry or check private index configuration."
+                ),
                 "command": "resync doctor",
             }
         )
@@ -240,7 +281,9 @@ def _make_symbol_options(
             {
                 "action": "Pin",
                 "title": "Pin symbol in resync.toml",
-                "description": f"Pin '{symbol}' to freeze call sites and prevent automated rewrites.",
+                "description": (
+                    f"Pin '{symbol}' in resync.toml ([[pin]]) to freeze call sites and prevent automated rewrites."
+                ),
                 "command": f"resync pin {symbol}",
             }
         )
@@ -248,7 +291,7 @@ def _make_symbol_options(
             {
                 "action": "Exception",
                 "title": "Allow exception in resync.toml",
-                "description": f"Add an explicit exception allowing continued use of '{symbol}'.",
+                "description": f"Add an explicit [[exception]] with expiry date in resync.toml allowing '{symbol}'.",
                 "command": f"resync exception {symbol}",
             }
         )
@@ -257,8 +300,19 @@ def _make_symbol_options(
             {
                 "action": "Sync",
                 "title": "Unpin symbol",
-                "description": f"Unpin '{symbol}' in resync.toml to re-enable automated compatibility checks.",
+                "description": (
+                    f"Remove '{symbol}' from [[pin]] in resync.toml to re-enable automated compatibility checks."
+                ),
                 "command": f"resync unpin {symbol}",
+            }
+        )
+    elif outcome == VerificationOutcome.CHECK_UNAVAILABLE:
+        options.append(
+            {
+                "action": "Sync",
+                "title": "Seed knowledge store",
+                "description": "Populate Resync's local LanceDB knowledge store with built-in API change records.",
+                "command": "resync seed",
             }
         )
     return options
@@ -428,7 +482,7 @@ def _enrich_package_result(
             "was unavailable due to network or configuration issues."
         )
 
-    options = _make_package_options(package, result.outcome, latest_version)
+    options = _make_package_options(package, result.outcome, latest_version, ecosystem=ecosystem)
     trust = _build_trust_breakdown(result.outcome)
     md = _format_markdown_card(f"Package: {package}", result.outcome, result.detail, explanation, options, trust)
     return result.model_copy(
@@ -504,16 +558,22 @@ def verify_package(
     specifically so tests can pass an `httpx.Client(transport=httpx.MockTransport(...))` — see module
     docstring — without this function needing a separate "test mode" branch.
     """
+    package_clean = package.strip()
+    eco_norm = ecosystem.lower().strip()
+    query_pkg = package_clean.split("[", 1)[0].strip() if eco_norm == "pypi" else package_clean
+
     config = load_config(repo_root)
-    if config.is_pinned_or_frozen(package):
+    if config.is_pinned_or_frozen(package_clean) or (
+        query_pkg != package_clean and config.is_pinned_or_frozen(query_pkg)
+    ):
         res = VerificationResult(
             outcome=VerificationOutcome.PINNED,
-            detail=f"{package} is pinned or frozen in resync.toml — not flagged.",
+            detail=f"{package_clean} is pinned or frozen in resync.toml — not flagged.",
         )
-        return _enrich_package_result(res, package, ecosystem)
+        return _enrich_package_result(res, package_clean, eco_norm)
 
     owns_client = client is None
-    cache_key = (package.lower().strip(), ecosystem.lower().strip())
+    cache_key = (query_pkg.lower(), eco_norm)
     if owns_client:
         now = time.monotonic()
         with _package_cache_lock:
@@ -530,7 +590,6 @@ def verify_package(
     latest_ver: str | None = None
     try:
         result: VerificationResult
-        eco_norm = ecosystem.lower().strip()
         if eco_norm not in ("pypi", "npm") and eco_norm not in _OSV_ECOSYSTEM_NAMES:
             result = VerificationResult(
                 outcome=VerificationOutcome.CHECK_UNAVAILABLE,
@@ -547,13 +606,13 @@ def verify_package(
             try:
                 osv_response = http_client.post(
                     _OSV_URL,
-                    json={"package": {"name": package, "ecosystem": osv_eco}},
+                    json={"package": {"name": query_pkg, "ecosystem": osv_eco}},
                 )
                 osv_response.raise_for_status()
             except httpx.HTTPError as exc:
                 result = VerificationResult(
                     outcome=VerificationOutcome.CHECK_UNAVAILABLE,
-                    detail=f"OSV.dev advisory check for {package} ({osv_eco}) failed: {exc}. "
+                    detail=f"OSV.dev advisory check for {query_pkg} ({osv_eco}) failed: {exc}. "
                     "Not a verdict — retry, or check network/proxy configuration.",
                 )
             else:
@@ -564,92 +623,100 @@ def verify_package(
                     plural = "advisory" if len(vulns) == 1 else "advisories"
                     result = VerificationResult(
                         outcome=VerificationOutcome.ADVISORY_FLAGGED,
-                        detail=f"{package} ({osv_eco}) has {len(vulns)} known {plural}: {ids}{more}",
+                        detail=f"{query_pkg} ({osv_eco}) has {len(vulns)} known {plural}: {ids}{more}",
                     )
                 else:
                     result = VerificationResult(
                         outcome=VerificationOutcome.OK,
-                        detail=f"{package} ({osv_eco}) has no known advisories in OSV.dev. "
+                        detail=f"{query_pkg} ({osv_eco}) has no known advisories in OSV.dev. "
                         "(Note: no registry existence check performed — only advisory coverage.)",
                     )
         elif eco_norm == "npm":
-            encoded_pkg = urllib.parse.quote(package, safe="@")
+            encoded_pkg = urllib.parse.quote(query_pkg, safe="@")
             try:
                 npm_response = http_client.get(f"{_NPM_BASE}/{encoded_pkg}/latest")
+                if npm_response.status_code == 404 and query_pkg.startswith("@"):
+                    # Some scoped packages or custom npm mirrors only serve root packument (`dist-tags.latest`)
+                    root_resp = http_client.get(f"{_NPM_BASE}/{encoded_pkg}")
+                    if root_resp.status_code == 200:
+                        npm_response = root_resp
             except httpx.HTTPError as exc:
                 return _enrich_package_result(
                     VerificationResult(
                         outcome=VerificationOutcome.CHECK_UNAVAILABLE,
-                        detail=f"Could not reach npm registry to check {package}: {exc}. "
+                        detail=f"Could not reach npm registry to check {query_pkg}: {exc}. "
                         "Not a verdict — retry, or check network/proxy configuration.",
                     ),
-                    package,
-                    ecosystem,
+                    query_pkg,
+                    eco_norm,
                 )
             if npm_response.status_code == 404:
                 result = VerificationResult(
                     outcome=VerificationOutcome.PACKAGE_NOT_FOUND,
-                    detail=f"{package} was not found on npm registry.",
+                    detail=f"{query_pkg} was not found on npm registry.",
                 )
             else:
                 try:
                     npm_response.raise_for_status()
-                    latest_version = npm_response.json().get("version")
+                    npm_json = npm_response.json()
+                    latest_version = npm_json.get("version") or npm_json.get("dist-tags", {}).get("latest")
                     latest_ver = latest_version
-                    osv_response = http_client.post(
-                        _OSV_URL,
-                        json={
-                            "package": {"name": package, "ecosystem": _OSV_ECOSYSTEM_NAMES["npm"]},
-                            "version": latest_version,
-                        },
-                    )
+                    osv_pkg_payload: dict[str, Any] = {
+                        "package": {"name": query_pkg, "ecosystem": _OSV_ECOSYSTEM_NAMES["npm"]}
+                    }
+                    if latest_version:
+                        osv_pkg_payload["version"] = latest_version
+                    osv_response = http_client.post(_OSV_URL, json=osv_pkg_payload)
                     osv_response.raise_for_status()
                 except httpx.HTTPError as exc:
                     return _enrich_package_result(
                         VerificationResult(
                             outcome=VerificationOutcome.CHECK_UNAVAILABLE,
                             detail=(
-                                f"{package} exists on npm, but the advisory check against OSV.dev failed: {exc}. "
+                                f"{query_pkg} exists on npm, but the advisory check against OSV.dev failed: {exc}. "
                                 "Not a verdict either way — this is a transport/API failure, "
                                 "not a confirmed-clean result."
                             ),
                         ),
-                        package,
-                        ecosystem,
+                        query_pkg,
+                        eco_norm,
                         latest_ver,
                     )
                 vulns = osv_response.json().get("vulns", [])
+                ver_display = f"@{latest_version}" if latest_version else ""
                 if vulns:
                     ids = ", ".join(v.get("id", "?") for v in vulns[:5])
                     more = f" (+{len(vulns) - 5} more)" if len(vulns) > 5 else ""
                     plural = "advisory" if len(vulns) == 1 else "advisories"
                     result = VerificationResult(
                         outcome=VerificationOutcome.ADVISORY_FLAGGED,
-                        detail=f"{package}@{latest_version} has {len(vulns)} known {plural}: {ids}{more}",
+                        detail=f"{query_pkg}{ver_display} has {len(vulns)} known {plural}: {ids}{more}",
                     )
                 else:
+                    latest_note = f" (latest: {latest_version})" if latest_version else ""
                     result = VerificationResult(
                         outcome=VerificationOutcome.OK,
-                        detail=f"{package} exists on npm (latest: {latest_version}) with no known advisories.",
+                        detail=f"{query_pkg} exists on npm{latest_note} with no known advisories.",
                     )
         else:
+            encoded_pypi_pkg = urllib.parse.quote(query_pkg, safe="")
             try:
-                pypi_response = http_client.get(f"{_PYPI_BASE}/{package}/json")
+                pypi_response = http_client.get(f"{_PYPI_BASE}/{encoded_pypi_pkg}/json")
             except httpx.HTTPError as exc:
                 return _enrich_package_result(
                     VerificationResult(
                         outcome=VerificationOutcome.CHECK_UNAVAILABLE,
-                        detail=f"Could not reach PyPI to check {package}: {exc}. Not a verdict — retry, or check "
+                        detail=f"Could not reach PyPI to check {query_pkg}: {exc}. Not a verdict — retry, or check "
                         "network/proxy configuration (see docs/architecture.md#decision-3 on why this is "
                         "reported, not treated as OK).",
                     ),
-                    package,
-                    ecosystem,
+                    query_pkg,
+                    eco_norm,
                 )
             if pypi_response.status_code == 404:
                 result = VerificationResult(
                     outcome=VerificationOutcome.PACKAGE_NOT_FOUND,
-                    detail=f"{package} was not found on PyPI.",
+                    detail=f"{query_pkg} was not found on PyPI.",
                 )
             else:
                 try:
@@ -657,44 +724,45 @@ def verify_package(
                     latest_version = pypi_response.json().get("info", {}).get("version")
                     latest_ver = latest_version
 
-                    osv_response = http_client.post(
-                        _OSV_URL,
-                        json={
-                            "package": {"name": package, "ecosystem": _OSV_ECOSYSTEM_NAMES["pypi"]},
-                            "version": latest_version,
-                        },
-                    )
+                    osv_pypi_payload: dict[str, Any] = {
+                        "package": {"name": query_pkg, "ecosystem": _OSV_ECOSYSTEM_NAMES["pypi"]}
+                    }
+                    if latest_version:
+                        osv_pypi_payload["version"] = latest_version
+                    osv_response = http_client.post(_OSV_URL, json=osv_pypi_payload)
                     osv_response.raise_for_status()
                 except httpx.HTTPError as exc:
                     return _enrich_package_result(
                         VerificationResult(
                             outcome=VerificationOutcome.CHECK_UNAVAILABLE,
                             detail=(
-                                f"{package} exists on PyPI, but the advisory check against OSV.dev failed: {exc}. "
+                                f"{query_pkg} exists on PyPI, but the advisory check against OSV.dev failed: {exc}. "
                                 "Not a verdict either way — this is a transport/API failure, "
                                 "not a confirmed-clean result."
                             ),
                         ),
-                        package,
-                        ecosystem,
+                        query_pkg,
+                        eco_norm,
                         latest_ver,
                     )
                 vulns = osv_response.json().get("vulns", [])
+                ver_display = f"=={latest_version}" if latest_version else ""
                 if vulns:
                     ids = ", ".join(v.get("id", "?") for v in vulns[:5])
                     more = f" (+{len(vulns) - 5} more)" if len(vulns) > 5 else ""
                     plural = "advisory" if len(vulns) == 1 else "advisories"
                     result = VerificationResult(
                         outcome=VerificationOutcome.ADVISORY_FLAGGED,
-                        detail=f"{package}=={latest_version} has {len(vulns)} known {plural}: {ids}{more}",
+                        detail=f"{query_pkg}{ver_display} has {len(vulns)} known {plural}: {ids}{more}",
                     )
                 else:
+                    latest_note = f" (latest: {latest_version})" if latest_version else ""
                     result = VerificationResult(
                         outcome=VerificationOutcome.OK,
-                        detail=f"{package} exists on PyPI (latest: {latest_version}) with no known advisories.",
+                        detail=f"{query_pkg} exists on PyPI{latest_note} with no known advisories.",
                     )
 
-        result = _enrich_package_result(result, package, ecosystem, latest_ver)
+        result = _enrich_package_result(result, query_pkg, eco_norm, latest_ver)
 
         if owns_client and result.outcome in (
             VerificationOutcome.OK,
@@ -713,21 +781,56 @@ def verify_package(
             http_client.close()
 
 
-def _version_already_changed(pinned_version: str, to_version: str) -> bool | None:
-    """Does `pinned_version` satisfy `to_version`'s specifier — i.e. has the change already happened for the
-    version this repo actually has pinned? `True`/`False` when both strings parse as real PEP 440
-    values/specifiers; `None` when either doesn't (an unparseable pin like a git ref, or a KnowledgeRecord
-    version field that isn't a clean specifier).
+def _strip_v_prefix(raw: str) -> str:
+    cleaned = raw.strip()
+    if len(cleaned) >= 2 and cleaned[0] in ("v", "V") and cleaned[1].isdigit():
+        return cleaned[1:]
+    return cleaned
 
-    `None` is a real return value the caller must handle, not an error swallowed here — see
-    check_symbol_exists's own docstring/TODO history: guessing via string comparison for the unparseable
-    case would be exactly the kind of unverified claim this project exists to catch in *other* tools, so
-    this function refuses to guess rather than approximate.
+
+def _version_already_changed(pinned_version: str, to_version: str) -> bool | None:
+    """Does `pinned_version` satisfy `to_version`?
+
+    Supports PEP 440 specifiers (e.g. `>=5.0.0`, `<4.32.0`) AND bare release versions produced by
+    `extract_api_diff.py` / `resync ingest` (e.g. `4.32.0`, `v2.0.0`, which denote `>=4.32.0`),
+    while refusing to guess on unparseable strings (e.g. git refs, `'latest'`).
     """
+    pin_clean = _strip_v_prefix(pinned_version)
+    to_clean = to_version.strip()
     try:
-        return Version(pinned_version) in SpecifierSet(to_version)
-    except (InvalidVersion, InvalidSpecifier):
+        pin_ver = Version(pin_clean)
+    except InvalidVersion:
         return None
+
+    try:
+        return pin_ver in SpecifierSet(to_clean)
+    except InvalidSpecifier:
+        try:
+            threshold = Version(_strip_v_prefix(to_clean))
+        except InvalidVersion:
+            return None
+        return pin_ver >= threshold
+
+
+def lookup_symbol_records(table: Any, symbol: str) -> list[KnowledgeRecord]:
+    """Look up records for `symbol`, falling back one level to a parent class/namespace if a method or
+    nested member is queried directly (e.g. `transformers.AutoModelForVision2Seq.from_pretrained`)."""
+    candidates = store.exact_symbol_lookup(table, symbol)
+    if candidates:
+        return candidates
+    if "." in symbol:
+        parent = symbol.rsplit(".", 1)[0]
+        if "." in parent:
+            candidates = store.exact_symbol_lookup(table, parent)
+            if candidates:
+                return candidates
+    if "::" in symbol:
+        parent = symbol.rsplit("::", 1)[0]
+        if "::" in parent:
+            candidates = store.exact_symbol_lookup(table, parent)
+            if candidates:
+                return candidates
+    return []
 
 
 def _describe_match(record: KnowledgeRecord) -> str:
@@ -740,23 +843,64 @@ def _describe_match(record: KnowledgeRecord) -> str:
     return f"changed ({record.rule_type.value})"
 
 
+def _build_symbol_finding(
+    fully_qualified_symbol: str,
+    version_label: str,
+    applicable: list[KnowledgeRecord],
+    confidence_threshold: float = 0.95,
+) -> VerificationResult:
+    from resync.patch.taxonomy import PatchStrategy, classify
+    from resync.verification.tier import VerificationTier
+
+    outcome = (
+        VerificationOutcome.SYMBOL_REMOVED
+        if any(r.rule_type == RuleType.REMOVED_NO_REPLACEMENT for r in applicable)
+        else VerificationOutcome.SYMBOL_DEPRECATED
+    )
+    descriptions = [_describe_match(r) for r in applicable]
+    detail = f"{fully_qualified_symbol} at {version_label}: " + "; ".join(descriptions)
+
+    single_match_with_replacement = len(applicable) == 1 and (
+        applicable[0].new_parameter
+        or (applicable[0].new_symbol and applicable[0].new_symbol != applicable[0].old_symbol)
+    )
+    suggested_replacement = descriptions[0] if single_match_with_replacement else None
+    suggested_replacement_raw: str | None = None
+    if single_match_with_replacement:
+        r0 = applicable[0]
+        suggested_replacement_raw = r0.new_parameter or r0.new_symbol or None
+
+    tier_values: list[str] = []
+    for r in applicable:
+        strategy = classify(r, confidence_threshold=confidence_threshold)
+        if strategy == PatchStrategy.MECHANICAL:
+            tier_values.append(VerificationTier.COMPILE_CHECK.value)
+        elif strategy == PatchStrategy.SEMANTIC:
+            tier_values.append(VerificationTier.GENERATOR_CRITIC.value)
+        else:
+            tier_values.append(VerificationTier.ORACLE_SIGNATURE_CHECK.value)
+
+    verification_tier = tier_values[0] if len(set(tier_values)) == 1 else None
+    applicable_rule_types = [r.rule_type.value for r in applicable]
+
+    raw_result = VerificationResult(
+        outcome=outcome,
+        detail=detail,
+        suggested_replacement=suggested_replacement,
+        suggested_replacement_raw=suggested_replacement_raw,
+        verification_tier=verification_tier,
+        applicable_rule_types=applicable_rule_types,
+    )
+    return _enrich_symbol_result(raw_result, fully_qualified_symbol, version_label, applicable)
+
+
 def check_symbol_exists(fully_qualified_symbol: str, pinned_version: str, repo_root: Path) -> VerificationResult:
     """MCP tool: called before an agent calls a function from an existing dependency.
 
     Checks resync.toml pins/exceptions first (ResyncConfig.is_pinned_or_frozen) and short-circuits to
     VerificationOutcome.PINNED before consulting the knowledge store at all — see docs/architecture.md#decision-5.
-
-    Version-range handling, real not faked: `from_version`/`to_version` on a KnowledgeRecord are free-text
-    (e.g. "<4.32.0"), not guaranteed valid PEP 440 specifiers. `_version_already_changed` uses `packaging`
-    (the same library pip/uv use) to check real containment, and returns `None` — never a guess — when a
-    version string doesn't parse. Records with an undetermined match are excluded from the result rather
-    than silently flagged or silently cleared, which is the conservative, honest choice given no real
-    version-range comparison exists yet for the free-text cases beyond what `packaging` can parse directly
-    (see this function's history in docs/implementation-plan.md's Phase 4 entry for why this wasn't rushed).
-
-    A symbol can legitimately have more than one associated, currently-applicable record (e.g.
-    `transformers.TrainingArguments` has seven different parameter renames in the seed set alone) — this is
-    handled by listing every match in `detail`, not by arbitrarily picking one.
+    Does not create an empty database directory when none exists; reports `CHECK_UNAVAILABLE` if the
+    knowledge store is missing or unseeded instead of returning a falsely reassuring `OK`.
     """
     config = load_config(repo_root)
     if config.is_pinned_or_frozen(fully_qualified_symbol):
@@ -771,13 +915,23 @@ def check_symbol_exists(fully_qualified_symbol: str, pinned_version: str, repo_r
         res = VerificationResult(
             outcome=VerificationOutcome.OK,
             detail=f"'{fully_qualified_symbol}' does not look like a fully-qualified symbol "
-            "(module.Class.method) — no exact-match check performed.",
+            "(module.Class.method or crate::module::symbol) — no exact-match check performed.",
         )
         return _enrich_symbol_result(res, fully_qualified_symbol, pinned_version)
 
-    db = store.connect(store.default_db_path(repo_root))
-    table = store.get_or_create_table(db)
-    candidates = store.exact_symbol_lookup(table, fully_qualified_symbol)
+    db_path = store.default_db_path(repo_root)
+    table = store.open_existing_table(db_path)
+    if table is None or not store.table_has_records(table):
+        res = VerificationResult(
+            outcome=VerificationOutcome.CHECK_UNAVAILABLE,
+            detail=(
+                f"Knowledge store at {db_path} is missing or unseeded — run 'resync seed' to populate "
+                f"built-in API change records before verifying '{fully_qualified_symbol}'."
+            ),
+        )
+        return _enrich_symbol_result(res, fully_qualified_symbol, pinned_version)
+
+    candidates = lookup_symbol_records(table, fully_qualified_symbol)
     if not candidates:
         res = VerificationResult(
             outcome=VerificationOutcome.OK,
@@ -804,69 +958,202 @@ def check_symbol_exists(fully_qualified_symbol: str, pinned_version: str, repo_r
         res = VerificationResult(outcome=VerificationOutcome.OK, detail=detail)
         return _enrich_symbol_result(res, fully_qualified_symbol, pinned_version)
 
-    outcome = (
-        VerificationOutcome.SYMBOL_REMOVED
-        if any(r.rule_type == RuleType.REMOVED_NO_REPLACEMENT for r in applicable)
-        else VerificationOutcome.SYMBOL_DEPRECATED
+    return _build_symbol_finding(
+        fully_qualified_symbol,
+        f"version {pinned_version}",
+        applicable,
+        confidence_threshold=config.confidence.auto_apply_above,
     )
-    descriptions = [_describe_match(r) for r in applicable]
-    detail = f"{fully_qualified_symbol} at version {pinned_version}: " + "; ".join(descriptions)
 
-    # suggested_replacement: human-readable display string
-    # suggested_replacement_raw: the bare new symbol/parameter name for programmatic substitution
-    # Both are None for multi-match (no single unambiguous answer) or REMOVED_NO_REPLACEMENT.
-    single_match_with_replacement = len(applicable) == 1 and (
-        applicable[0].new_parameter
-        or (applicable[0].new_symbol and applicable[0].new_symbol != applicable[0].old_symbol)
+
+def _explain_symbol_without_pin(fully_qualified_symbol: str, repo_root: Path) -> VerificationResult:
+    config = load_config(repo_root)
+    if config.is_pinned_or_frozen(fully_qualified_symbol):
+        res = VerificationResult(
+            outcome=VerificationOutcome.PINNED,
+            detail=f"{fully_qualified_symbol} is pinned or frozen in resync.toml — not flagged.",
+        )
+        return _enrich_symbol_result(res, fully_qualified_symbol, "unspecified")
+
+    if router.route(fully_qualified_symbol) != router.RetrievalRoute.EXACT_SYMBOL_LOOKUP:
+        res = VerificationResult(
+            outcome=VerificationOutcome.OK,
+            detail=f"'{fully_qualified_symbol}' does not look like a fully-qualified symbol "
+            "(module.Class.method or crate::module::symbol) — no exact-match check performed.",
+        )
+        return _enrich_symbol_result(res, fully_qualified_symbol, "unspecified")
+
+    db_path = store.default_db_path(repo_root)
+    table = store.open_existing_table(db_path)
+    if table is None or not store.table_has_records(table):
+        res = VerificationResult(
+            outcome=VerificationOutcome.CHECK_UNAVAILABLE,
+            detail=(
+                f"Knowledge store at {db_path} is missing or unseeded — run 'resync seed' to populate "
+                f"built-in API change records before explaining '{fully_qualified_symbol}'."
+            ),
+        )
+        return _enrich_symbol_result(res, fully_qualified_symbol, "unspecified")
+
+    candidates = lookup_symbol_records(table, fully_qualified_symbol)
+    if not candidates:
+        res = VerificationResult(
+            outcome=VerificationOutcome.OK,
+            detail=(
+                f"No known changes recorded for {fully_qualified_symbol} (no pinned version provided or detected)."
+            ),
+        )
+        return _enrich_symbol_result(res, fully_qualified_symbol, "unspecified")
+
+    versions = sorted({f"{r.from_version} -> {r.to_version}" for r in candidates})
+    return _build_symbol_finding(
+        fully_qualified_symbol,
+        f"recorded releases ({', '.join(versions)})",
+        candidates,
+        confidence_threshold=config.confidence.auto_apply_above,
     )
-    suggested_replacement = descriptions[0] if single_match_with_replacement else None
-    suggested_replacement_raw: str | None = None
-    if single_match_with_replacement:
-        r0 = applicable[0]
-        suggested_replacement_raw = r0.new_parameter or r0.new_symbol or None
 
-    # verification_tier: classify from the record's rule_type alone (no installed-library probe here —
-    # that requires the actual callable, which is only available in verification/tier.py's full path).
-    from resync.patch.taxonomy import PatchStrategy, classify
-    from resync.verification.tier import VerificationTier
 
-    tier_values: list[str] = []
-    for r in applicable:
-        strategy = classify(r)
-        if strategy == PatchStrategy.MECHANICAL:
-            tier_values.append(VerificationTier.COMPILE_CHECK.value)
-        elif strategy == PatchStrategy.SEMANTIC:
-            tier_values.append(VerificationTier.GENERATOR_CRITIC.value)
+def _looks_like_free_text_query(target: str) -> bool:
+    stripped = target.strip()
+    return any(ch.isspace() for ch in stripped) or "?" in stripped
+
+
+def _explain_free_text_query(query_str: str, repo_root: Path) -> dict[str, Any]:
+    """Answer natural-language compatibility questions via hybrid LanceDB search instead of PyPI."""
+    from resync.knowledge.query import find_knowledge
+
+    db_path = store.default_db_path(repo_root)
+    table = store.open_existing_table(db_path)
+    if table is None or not store.table_has_records(table):
+        res = _enrich_symbol_result(
+            VerificationResult(
+                outcome=VerificationOutcome.CHECK_UNAVAILABLE,
+                detail=(
+                    f"Knowledge store at {db_path} is missing or unseeded — run 'resync seed' before "
+                    f"querying '{query_str}'."
+                ),
+            ),
+            query_str,
+            "hybrid",
+        )
+    else:
+        matches = find_knowledge(table, query_str, limit=5)
+        if not matches:
+            res = _enrich_symbol_result(
+                VerificationResult(
+                    outcome=VerificationOutcome.OK,
+                    detail=f"No matching compatibility records found for query '{query_str}'.",
+                ),
+                query_str,
+                "hybrid",
+            )
         else:
-            tier_values.append(VerificationTier.ORACLE_SIGNATURE_CHECK.value)
+            config = load_config(repo_root)
+            res = _build_symbol_finding(
+                matches[0].old_symbol,
+                f"hybrid matches for '{query_str}'",
+                matches,
+                confidence_threshold=config.confidence.auto_apply_above,
+            )
 
-    verification_tier = tier_values[0] if len(set(tier_values)) == 1 else None
-    applicable_rule_types = [r.rule_type.value for r in applicable]
+    return {
+        "target": query_str,
+        "kind": "query",
+        "resolved_version": None,
+        "outcome": res.outcome.value,
+        "detail": res.detail,
+        "suggested_replacement": res.suggested_replacement,
+        "suggested_replacement_raw": res.suggested_replacement_raw,
+        "verification_tier": res.verification_tier,
+        "applicable_rule_types": res.applicable_rule_types,
+        "explanation": res.explanation,
+        "options": res.options,
+        "trust_breakdown": res.trust_breakdown,
+        "markdown_display": res.markdown_display,
+    }
 
-    raw_result = VerificationResult(
-        outcome=outcome,
-        detail=detail,
-        suggested_replacement=suggested_replacement,
-        suggested_replacement_raw=suggested_replacement_raw,
-        verification_tier=verification_tier,
-        applicable_rule_types=applicable_rule_types,
-    )
-    return _enrich_symbol_result(raw_result, fully_qualified_symbol, pinned_version, applicable)
+
+def _classify_explain_target(
+    raw_target: str,
+    repo_root: Path,
+    ecosystem: str | None,
+) -> tuple[bool, str, str]:
+    """Return `(is_symbol, clean_target, resolved_ecosystem)`."""
+    target = raw_target.strip()
+    explicit_eco = ecosystem.lower().strip() if ecosystem else None
+
+    if ":" in target and "::" not in target:
+        prefix, rest = target.split(":", 1)
+        prefix_lower = prefix.lower().strip()
+        if prefix_lower in _OSV_ECOSYSTEM_NAMES or prefix_lower == "pypi":
+            target = rest.strip()
+            explicit_eco = explicit_eco or prefix_lower
+        else:
+            # Maven coordinate like groupId:artifactId
+            return False, target, explicit_eco or "maven"
+
+    if target.startswith("@") and "/" in target:
+        return False, target, explicit_eco or "npm"
+
+    if "/" in target:
+        return False, target, explicit_eco or "go"
+
+    # Strip inline Python version spec (`requests==2.31.0`) for package targets
+    for op in ("==", ">=", "<=", "~=", "!="):
+        if op in target:
+            pkg_name = target.split(op, 1)[0].strip()
+            return False, pkg_name, explicit_eco or "pypi"
+
+    from resync.cli.scan import discover_dependencies
+
+    discovered = discover_dependencies(repo_root)
+    dep_ecosystems = {name.lower(): eco for name, eco in discovered.items}
+    target_lower = target.lower()
+
+    if target_lower in dep_ecosystems:
+        return False, target, explicit_eco or dep_ecosystems[target_lower]
+
+    if "::" in target:
+        return True, target, explicit_eco or "crates"
+
+    if "." in target:
+        if explicit_eco and explicit_eco != "pypi":
+            return False, target, explicit_eco
+        return True, target, explicit_eco or "pypi"
+
+    return False, target, explicit_eco or (discovered.ecosystem if discovered.items else "pypi")
 
 
 def explain_change(
     symbol_or_package: str,
     repo_root: Path,
     pinned_version: str | None = None,
+    *,
+    ecosystem: str | None = None,
 ) -> dict[str, Any]:
-    """Provide a comprehensive explainability breakdown and root cause analysis for a symbol or package."""
-    is_symbol = "." in symbol_or_package
+    """Provide a comprehensive explainability breakdown and root cause analysis for a symbol, package, or query."""
+    if _looks_like_free_text_query(symbol_or_package):
+        return _explain_free_text_query(symbol_or_package.strip(), repo_root)
+
+    is_symbol, clean_target, resolved_eco = _classify_explain_target(symbol_or_package, repo_root, ecosystem)
     if is_symbol:
-        ver = pinned_version or "latest"
-        res = check_symbol_exists(symbol_or_package, ver, repo_root)
+        resolved_ver = pinned_version
+        if resolved_ver is None:
+            from resync.cli.scan import resolve_pinned_version
+
+            top_pkg = clean_target.split(".", 1)[0].split("::", 1)[0]
+            resolved_ver = resolve_pinned_version(top_pkg, repo_root)
+
+        res = (
+            check_symbol_exists(clean_target, resolved_ver, repo_root)
+            if resolved_ver is not None
+            else _explain_symbol_without_pin(clean_target, repo_root)
+        )
         return {
-            "target": symbol_or_package,
+            "target": clean_target,
             "kind": "symbol",
+            "resolved_version": resolved_ver,
             "outcome": res.outcome.value,
             "detail": res.detail,
             "suggested_replacement": res.suggested_replacement,
@@ -878,18 +1165,19 @@ def explain_change(
             "trust_breakdown": res.trust_breakdown,
             "markdown_display": res.markdown_display,
         }
-    else:
-        res = verify_package(symbol_or_package, "pypi", repo_root)
-        return {
-            "target": symbol_or_package,
-            "kind": "package",
-            "outcome": res.outcome.value,
-            "detail": res.detail,
-            "explanation": res.explanation,
-            "options": res.options,
-            "trust_breakdown": res.trust_breakdown,
-            "markdown_display": res.markdown_display,
-        }
+
+    res = verify_package(clean_target, resolved_eco, repo_root)
+    return {
+        "target": clean_target,
+        "kind": "package",
+        "ecosystem": resolved_eco,
+        "outcome": res.outcome.value,
+        "detail": res.detail,
+        "explanation": res.explanation,
+        "options": res.options,
+        "trust_breakdown": res.trust_breakdown,
+        "markdown_display": res.markdown_display,
+    }
 
 
 def get_compatibility_report(

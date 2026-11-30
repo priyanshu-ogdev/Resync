@@ -276,8 +276,20 @@ static void persist_user_path(const char *dir) {
 }
 
 static void install_resync_shim(const char *local_bin, const char *target_exe) {
+    char shim_exe[2048];
     char shim_cmd[2048];
+    snprintf(shim_exe, sizeof(shim_exe), "%s\\resync.exe", local_bin);
     snprintf(shim_cmd, sizeof(shim_cmd), "%s\\resync.cmd", local_bin);
+
+    /* Remove any orphaned resync.exe (e.g. from a deleted uv tool env) so it never shadows shims */
+    DeleteFileA(shim_exe);
+
+    if (CopyFileA(target_exe, shim_exe, FALSE)) {
+        /* Native .exe trampoline launches reliably from GUI/Electron MCP hosts without cmd.exe */
+        DeleteFileA(shim_cmd);
+        return;
+    }
+
     FILE *fp = fopen(shim_cmd, "w");
     if (fp) {
         fprintf(fp, "@echo off\n\"%s\" %%*\n", target_exe);

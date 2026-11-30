@@ -327,19 +327,25 @@ class TestAdaptiveSchemaInferenceAndTargets:
         assert infer_client_spec_from_dict({}) is None
         assert infer_client_spec_from_dict({"unrelated": {}}) is None
 
-    def test_detect_agent_config_targets_discovers_workspace_roots(self, tmp_path: Path) -> None:
+    def test_detect_agent_config_targets_discovers_workspace_roots(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(Path, "home", lambda: tmp_path)
         targets = detect_agent_config_targets(tmp_path)
         ids = [t.agent_id for t in targets]
         assert "antigravity-workspace" in ids
         assert "claude-code" in ids
 
-    def test_write_target_config_preserves_existing_entries_and_applies_inference(self, tmp_path: Path) -> None:
+    def test_write_target_config_preserves_existing_entries_and_applies_inference(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(Path, "home", lambda: tmp_path)
         cfg_file = tmp_path / "mcp_config.json"
         cfg_file.write_text(
             json.dumps({"mcpServers": {"existing_svc": {"command": "cmd", "args": ["arg"]}}}),
             encoding="utf-8",
         )
-        target = detect_agent_config_targets(tmp_path)[0]  # Take first target and redirect path
+        target = next(t for t in detect_agent_config_targets(tmp_path) if not t.is_global)
         object.__setattr__(target, "path", cfg_file)
 
         out_path = write_target_config(target, name="resync")
@@ -349,12 +355,18 @@ class TestAdaptiveSchemaInferenceAndTargets:
         assert "resync" in loaded["mcpServers"]
         assert loaded["mcpServers"]["resync"]["command"] == "resync"
 
-    def test_detect_all_project_targets(self, tmp_path: Path) -> None:
+    def test_detect_all_project_targets(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(Path, "home", lambda: tmp_path)
         targets = detect_agent_config_targets(tmp_path, all_project_targets=True)
         target_ids = {t.agent_id for t in targets}
         assert {"claude-code", "cursor", "vscode", "antigravity-workspace", "zed"} <= target_ids
 
-    def test_ensure_gitignore_unignores(self, tmp_path: Path) -> None:
+        (tmp_path / "opencode.json").write_text("{}", encoding="utf-8")
+        with_opencode = {t.agent_id for t in detect_agent_config_targets(tmp_path)}
+        assert "opencode" in with_opencode
+
+    def test_ensure_gitignore_unignores(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(Path, "home", lambda: tmp_path)
         gitignore = tmp_path / ".gitignore"
         gitignore.write_text(".vscode/\n.cursor/\nnode_modules/\n", encoding="utf-8")
         targets = detect_agent_config_targets(tmp_path, all_project_targets=True)
@@ -367,10 +379,12 @@ class TestAdaptiveSchemaInferenceAndTargets:
         assert second == []
 
         content = gitignore.read_text(encoding="utf-8")
+        assert ".vscode/*" in content
         assert "!.vscode/mcp.json" in content
         assert "!.cursor/mcp.json" in content
 
-    def test_scaffold_project_mcp_templates(self, tmp_path: Path) -> None:
+    def test_scaffold_project_mcp_templates(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(Path, "home", lambda: tmp_path)
         (tmp_path / ".gitignore").write_text(".vscode/\n", encoding="utf-8")
         targets, unignores = scaffold_project_mcp_templates(tmp_path, name="resync")
 
@@ -381,3 +395,30 @@ class TestAdaptiveSchemaInferenceAndTargets:
         assert (tmp_path / ".agents" / "mcp_config.json").exists()
         assert (tmp_path / ".zed" / "settings.json").exists()
         assert "!.vscode/mcp.json" in unignores
+
+    def test_write_target_config_refuses_corrupt_json_and_handles_null_servers(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(Path, "home", lambda: tmp_path)
+        bad_file = tmp_path / ".cursor" / "mcp.json"
+        bad_file.parent.mkdir(parents=True)
+        bad_file.write_text("{corrupt", encoding="utf-8")
+        target = next(t for t in detect_agent_config_targets(tmp_path) if t.agent_id == "cursor")
+        with pytest.raises(ValueError, match="isn't valid JSON"):
+            write_target_config(target)
+
+        bad_file.write_text(json.dumps({"mcpServers": None}), encoding="utf-8")
+        write_target_config(target)
+        loaded = json.loads(bad_file.read_text(encoding="utf-8"))
+        assert "resync" in loaded["mcpServers"]
+
+    def test_build_entry_emits_env_when_supplied(self) -> None:
+        entry = build_entry(
+            command="resync",
+            args=["serve"],
+            root_key="mcpServers",
+            command_style="separate",
+            env_key="env",
+            env={"RESYNC_REPO_ROOT": "/workspace"},
+        )
+        assert entry["env"] == {"RESYNC_REPO_ROOT": "/workspace"}

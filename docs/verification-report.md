@@ -245,3 +245,20 @@ The system conclusively proves:
 - **Resilient Offline GraphRAG**: LanceDB dense/sparse hybrid search and Kùzu graph tracking deliver zero-friction offline compatibility intelligence.
 - **Deep Explainability**: Decomposed trust scores, side-by-side AST unified diff previews, and explicit remediation options (**[Sync]**, **[Shift]**, **[Pin]**, **[Exception]**) empower developers and AI agents to act with complete confidence.
 - **Zero-Friction Agent Integration**: Automated configuration across Google Antigravity, Claude Code, Cursor, VS Code, and Zed ensures immediate pairing readiness in any development workflow.
+
+---
+
+- **Backend (`goprivate`)**: Ran real OSV.dev advisory scans against the 24 discovered Maven dependencies (`gson`, `junit`) and verified the repo's Python files via `resync check` (note: AST symbol scanning in `cli/scan.py` checks Python files only — non-Python AST symbol scanning is not yet implemented).
+- **MCP Tools (`v0.1.0`)**: Exposes 5 MCP tools (`verify_package`, `check_symbol_exists`, `verify_patch_equivalence`, `explain_change`, `get_compatibility_report`) with optional `repo_root` overrides.
+
+---
+
+## 13. Agentic AI & Antigravity Audit Addendum (December 2026)
+
+A two-pass deep audit of live Antigravity IDE (`~/.gemini/config/mcp_config.json`), `.agents/`, CLI commands, verification modules, and polyglot adapters surfaced and resolved additional real bugs, and documented honest system readiness in [`docs/executive-and-technical-guide.md`](executive-and-technical-guide.md):
+
+- **Windows Native Launcher & Global MCP Resolution**: Replaced shadowed `.cmd`/orphaned `resync.exe` shims in `tools/installer.c` (`installer/resync.exe`) and `installer/resync.sh` so Electron/GUI MCP hosts launch native `.exe` trampolines cleanly. Added optional `repo_root` overrides on all 5 MCP tools and an `ecosystem` override on `explain_change`. Added workspace Skill at `.agents/skills/resync/SKILL.md` (mirroring `skills/resync/SKILL.md`) for native Antigravity skill discovery.
+- **CLI & Router Bug Fixes**: Fixed `AttributeError` crashes in `resync sync --explain` and `resync run --explain` (which accessed nonexistent `TrustScore` fields instead of `static_rule_match`, `test_suite_passed`, `differential_equivalence_passed`, and `critic_pass_approved`). Updated `knowledge/router.py` (`_SYMBOL_PATTERN`) to recognize `::`-delimited Rust/C++ qualified symbols (`crate::mod::fn`), wired free-text queries in `explain_change` to `knowledge.query.find_knowledge` instead of hitting PyPI HTTP 404, made `check_symbol_exists` honor `resync.toml`'s `[confidence] auto_apply_above`, and resolved `pip` dynamically in `extract_api_diff.py`.
+- **Sandbox API & Platform Compatibility Fix**: Verified against installed `sandbox-runtime==0.2.0` (`sandbox_runtime/config.py`, `manager.py`) and replaced stale draft `NetworkRestrictionConfig` / `SandboxManager(...)` context-manager code in `src/resync/verification/sandbox.py` with the real `NetworkConfig` / `FilesystemConfig` / async `SandboxManager.initialize` + `wrap_with_sandbox` interface, plus accurate Windows `ModuleNotFoundError` (`resource`) platform diagnostics and Hypothesis property-test coverage.
+- **MCP Cold-Boot Speedup (`12.1s` → `2.2s`)**: Deferred `lancedb` (`6.08s`) and `fastembed` (`1.44s`) imports lazily inside `knowledge/store.py` and `knowledge/embeddings.py`, and skipped attaching HTTP Starlette dashboard routes on `stdio` transport (`server/app.py`), resolving a reproduced 15s handshake timeout in `tools/verify_install.py` and IDE startup.
+- **Documentation Integrity**: Audited and corrected over-broad claims across `README.md`, `docs/PRD.md`, `docs/multi-language-adapters.md`, `docs/architecture.md`, and `AGENTS.md` (clarifying `impact_map/` is an empty design placeholder, Kùzu `importers_of` is not yet queried in CLI/MCP, non-Python `extract_api_diff`/`resolve`/symbol scans are unimplemented, and measured cold latencies exceed 200ms while warm cached lookups meet 0.7–16ms).

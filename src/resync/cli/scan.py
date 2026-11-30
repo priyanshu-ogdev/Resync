@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import ast
 import importlib.metadata
+import re
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -119,23 +120,31 @@ def discover_python_files(repo_root: Path) -> list[Path]:
     return discover_code_files(repo_root, extensions=[".py"])
 
 
+def _norm_pkg_name(name: str) -> str:
+    """Normalize distribution names per PEP 503 (`[-_.]+` -> `-`, lowercase)."""
+    return re.sub(r"[-_.]+", "-", name.strip()).lower()
+
+
 def resolve_pinned_version(package: str, repo_root: Path) -> str | None:
     """The version of `package` this repo is actually pinned to, in priority order:
 
     1. `uv.lock`'s `[[package]]` table — the exact resolved version a real `uv sync` in this repo would
        install, which is the most trustworthy source when present.
-    2. The version actually installed in the running Python environment (`importlib.metadata.version`) —
+    2. Exact pins (`==`) in `requirements*.txt`.
+    3. The version actually installed in the running Python environment (`importlib.metadata.version`) —
        meaningful when this scan itself is running inside the repo's own venv (e.g. as a pre-commit hook).
 
     Returns `None`, not a guess, when neither source has an answer — `check_symbol_exists` and this module's
     callers must treat that as "can't check this one", never as "assume some version".
     """
+    target_norm = _norm_pkg_name(package)
+
     uv_lock_path = repo_root / "uv.lock"
     if uv_lock_path.exists():
         with uv_lock_path.open("rb") as fh:
             lock_data = tomllib.load(fh)
         for entry in lock_data.get("package", []):
-            if entry.get("name", "").lower() == package.lower():
+            if _norm_pkg_name(entry.get("name", "")) == target_norm:
                 version = entry.get("version")
                 if version:
                     return str(version)
@@ -154,39 +163,34 @@ def resolve_pinned_version(package: str, repo_root: Path) -> str | None:
                 else raw_bytes.decode("utf-8", errors="ignore")
             )
             for line in text.splitlines():
-                line = line.strip()
+                line = line.split("#", 1)[0].strip() if " @ " not in line else line.strip()
                 if line and not line.startswith("#") and "==" in line:
                     req_name_part, version_part = line.split("==", 1)
-                    clean_name = req_name_part.split("[")[0].strip().lower()
-                    if clean_name == package.lower():
-                        clean_version = version_part.split(";")[0].strip()
+                    clean_name = req_name_part.split("[", 1)[0].strip()
+                    if _norm_pkg_name(clean_name) == target_norm:
+                        clean_version = version_part.split(";", 1)[0].split("#", 1)[0].strip()
                         if clean_version:
                             return clean_version
         except OSError:
             continue
 
-    try:
-        # importlib.metadata.version() is case-sensitive on some platforms (notably not on Windows/macOS
-        # case-insensitive filesystems, but on Linux it is). Normalize to lowercase first — PyPI package
-        # names are case-insensitive and importlib.metadata normalizes them in metadata files to their
-        # canonical form, which is usually lowercase. If the lowercased lookup fails, fall back to the
-        # original casing as a last resort.
+    candidates = [package, package.lower(), package.replace("_", "-"), package.replace("-", "_")]
+    for candidate in dict.fromkeys(candidates):
         try:
-            return importlib.metadata.version(package.lower())
+            return importlib.metadata.version(candidate)
         except importlib.metadata.PackageNotFoundError:
-            return importlib.metadata.version(package)
-    except importlib.metadata.PackageNotFoundError:
-        return None
+            continue
+    return None
 
 
 class _ImportedSymbolCollector(ast.NodeVisitor):
-    """Resolves `module.attr[.attr...]` usages back to real import statements in the same file — never
-    guesses a fully-qualified path from a bare name that could just as easily be a local variable. Only
-    `import x[.y]`/`import x[.y] as z` and `from x[.y] import name[ as alias]` create an entry; anything not
-    traceable to one of those is skipped rather than assumed."""
+    """Resolves imported symbols and `module.attr[.attr...]` usages back to real import statements
+    in the same file — never guesses a fully-qualified path from an unimported bare name. Only
+    `import x[.y]`/`import x[.y] as z` and `from x[.y] import name[ as alias]` create entries."""
 
     def __init__(self) -> None:
         self.aliases: dict[str, str] = {}  # local name -> fully-qualified base path
+        self.from_imported_names: set[str] = set()  # local aliases created by `from x import y`
         self.symbols: set[str] = set()
 
     def visit_Import(self, node: ast.Import) -> None:
@@ -198,8 +202,15 @@ class _ImportedSymbolCollector(ast.NodeVisitor):
         if node.module is None or node.level != 0:  # skip relative imports — no fully-qualified base exists
             return
         for alias in node.names:
+            if alias.name == "*":
+                continue
             local_name = alias.asname or alias.name
             self.aliases[local_name] = f"{node.module}.{alias.name}"
+            self.from_imported_names.add(local_name)
+
+    def visit_Name(self, node: ast.Name) -> None:
+        if node.id in self.from_imported_names:
+            self.symbols.add(self.aliases[node.id])
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
         chain = self._resolve_chain(node)

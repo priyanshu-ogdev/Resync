@@ -85,17 +85,17 @@ capture_deprecation_signals(test_run_output) -> list[DeprecationWarning]
 
 ---
 
-## Built-in adapters (7, as of this writing)
+## Built-in adapters (7, capability matrix)
 
-| Language | Ecosystem | Priority | Required tools | Status |
-|---|---|---|---|---|
-| Python | pypi | 100 | none | **Built** |
-| Rust | crates.io | 80 | none (cargo optional) | **Built** |
-| TypeScript / JS | npm | 75 | none (npm/tsc optional) | **Built** |
-| Go | go | 70 | `go` binary | **Built** |
-| Kotlin / JVM | maven | 60 | none (./gradlew self-contained) | **Built** |
-| Java | maven | 55 | none (mvn optional) | **Built** |
-| C / C++ | conan | 40 | none (cmake/conan optional) | **Built** |
+| Language | Ecosystem | Manifests & OSV Dep Check | `resolve()` | `extract_api_diff()` | CLI Symbol Scan & `sync` | `structural_patch` (`ast-grep`) | `capture_deprecation_signals` |
+|---|---|---|---|---|---|---|---|
+| **Python** | `pypi` | **Built** (`pyproject.toml`, `requirements*`, `setup.py/cfg`) | **Built** (`uv pip compile`) | **Built** (`griffe` AST diff) | **Built** (`scan.py` + `sync`) | **Built** (`ast-grep --lang python`) | Stub (`[]`) |
+| **Rust** | `crates` | **Built** (`Cargo.toml`) | Pass-through stub | Raises `NotImplementedError` | Not yet wired in `scan.py`/`sync` (`::` supported in MCP `check_symbol_exists`) | Wrapper (`ast-grep --lang rust`) | Stub (`[]`) |
+| **TypeScript / JS** | `npm` | **Built** (`package.json`) | Pass-through stub | Raises `NotImplementedError` | Not yet wired in `scan.py`/`sync` | Wrapper (`ast-grep --lang ts/tsx/js`) | Stub (`[]`) |
+| **Go** | `go` | **Built** (`go.mod`) | Pass-through stub | Raises `NotImplementedError` | Not yet wired in `scan.py`/`sync` | Wrapper (`ast-grep --lang go`) | Regex parser (not yet called by CLI) |
+| **Kotlin / JVM** | `maven` | **Built** (`build.gradle*`, `libs.versions.toml`, `pom.xml`) | Pass-through stub | Raises `NotImplementedError` | Not yet wired in `scan.py`/`sync` | Wrapper (`ast-grep --lang kotlin`) | Regex parser (not yet called by CLI) |
+| **Java** | `maven` | **Built** (`pom.xml`) | Pass-through stub | Raises `NotImplementedError` | Not yet wired in `scan.py`/`sync` | Wrapper (`ast-grep --lang java`) | Regex parser (not yet called by CLI) |
+| **C / C++** | `conan` | **Built** (`conanfile.txt`, `vcpkg.json`) | Pass-through stub | Raises `NotImplementedError` | Not yet wired in `scan.py`/`sync` | Wrapper (`ast-grep --lang c/cpp`) | Regex parser (not yet called by CLI) |
 
 ---
 

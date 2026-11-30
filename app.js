@@ -209,48 +209,48 @@ function initPlatformTabs() {
 const MCP_TOOLS = {
   verify_package: {
     name: 'verify_package',
-    latency: '< 180ms',
+    latency: '~0.7ms cached / ~1.4s live HTTP',
     tag: 'Real-Time Gate',
-    desc: 'Checks if an agent-invoked package name exists on the registry (PyPI/npm/crates.io) and verifies active OSV.dev advisories before the agent touches your lockfile.',
+    desc: 'Checks if an agent-invoked package exists on PyPI/npm and verifies OSV.dev advisories across 7 ecosystems, honoring resync.toml pins first.',
     scenario: 'AI agent hallucinated `transformers-quant-v2` during refactoring. Resync intercepts and halts execution before code is committed.',
-    request: `{\n  "method": "tools/call",\n  "params": {\n    "name": "verify_package",\n    "arguments": {\n      "package": "transformers-quant-v2",\n      "ecosystem": "pypi"\n    }\n  }\n}`,
-    response: `{\n  "outcome": "package_not_found",\n  "detail": "transformers-quant-v2 was not found on PyPI registry.",\n  "risk_assessment": "CRITICAL: Potential AI hallucination / slopsquatting vector."\n}`
+    request: `{\n  "method": "tools/call",\n  "params": {\n    "name": "verify_package",\n    "arguments": {\n      "package": "transformers-quant-v2",\n      "ecosystem": "pypi",\n      "repo_root": "."\n    }\n  }\n}`,
+    response: `{\n  "outcome": "package_not_found",\n  "detail": "transformers-quant-v2 was not found on PyPI.",\n  "explanation": "Package 'transformers-quant-v2' does not exist on the pypi registry...",\n  "trust_breakdown": {"overall": 0.0, "verdict": "Blocked / Advisory Flagged"}\n}`
   },
   check_symbol_exists: {
     name: 'check_symbol_exists',
-    latency: '< 45ms',
-    tag: 'In-Memory LanceDB',
-    desc: 'Validates imported symbols against known breaking changes and PEP 440 version specifiers in the repository knowledge store.',
-    scenario: 'AI agent calls `transformers.PreTrainedModel.from_pretrained(..., use_auth_token=...)`. Resync flags the deprecated parameter.',
-    request: `{\n  "method": "tools/call",\n  "params": {\n    "name": "check_symbol_exists",\n    "arguments": {\n      "fully_qualified_symbol": "transformers.PreTrainedModel.from_pretrained",\n      "pinned_version": "4.35.0"\n    }\n  }\n}`,
-    response: `{\n  "outcome": "parameter_renamed",\n  "detail": "use_auth_token was deprecated in v4.32.0 and removed in v5.0.0. Renamed to token.",\n  "suggested_replacement_raw": "token"\n}`
+    latency: '~16.3ms warm LanceDB',
+    tag: 'LanceDB Lookup',
+    desc: 'Validates dotted (pkg.Class.fn) or double-colon (crate::mod::fn) symbols against breaking changes and PEP 440 version specifiers in .resync/knowledge.lancedb.',
+    scenario: 'AI agent calls `transformers.PreTrainedModel.from_pretrained(..., use_auth_token=...)` against 4.35.0. Resync flags the deprecated parameter.',
+    request: `{\n  "method": "tools/call",\n  "params": {\n    "name": "check_symbol_exists",\n    "arguments": {\n      "fully_qualified_symbol": "transformers.PreTrainedModel.from_pretrained",\n      "pinned_version": "4.35.0",\n      "repo_root": "."\n    }\n  }\n}`,
+    response: `{\n  "outcome": "symbol_deprecated",\n  "detail": "transformers.PreTrainedModel.from_pretrained at version 4.35.0: parameter \`use_auth_token\` -> \`token\`",\n  "suggested_replacement_raw": "token",\n  "verification_tier": "compile_check"\n}`
   },
   verify_patch_equivalence: {
     name: 'verify_patch_equivalence',
-    latency: '< 120ms',
+    latency: '< 50ms static AST',
     tag: 'AST Validation',
-    desc: 'Performs non-speculative deterministic AST checks on agent-drafted code rewrites before the file is saved to disk.',
-    scenario: 'Agent proposes an AST rename of `use_auth_token` to `token`. Resync confirms structural equivalence against known taxonomy.',
-    request: `{\n  "method": "tools/call",\n  "params": {\n    "name": "verify_patch_equivalence",\n    "arguments": {\n      "fully_qualified_symbol": "transformers.AutoModel.from_pretrained",\n      "old_source": "AutoModel.from_pretrained('bert-base', use_auth_token=key)",\n      "new_source": "AutoModel.from_pretrained('bert-base', token=key)",\n      "pinned_version": "4.35.0"\n    }\n  }\n}`,
-    response: `{\n  "outcome": "verified_equivalent",\n  "rule_type": "rename",\n  "confidence": 1.0,\n  "detail": "Structural parameter rename verified against ground truth."\n}`
+    desc: 'Performs execution-free static Python AST checks (calls, keywords, ast.alias imports, partial fixes) on agent-drafted code rewrites before saving.',
+    scenario: 'Agent proposes an AST rename of `use_auth_token` to `token`. Resync confirms the known rename is cleanly applied.',
+    request: `{\n  "method": "tools/call",\n  "params": {\n    "name": "verify_patch_equivalence",\n    "arguments": {\n      "fully_qualified_symbol": "transformers.PreTrainedModel.from_pretrained",\n      "old_source": "AutoModel.from_pretrained('bert-base', use_auth_token=key)",\n      "new_source": "AutoModel.from_pretrained('bert-base', token=key)",\n      "pinned_version": "4.35.0",\n      "repo_root": "."\n    }\n  }\n}`,
+    response: `{\n  "outcome": "likely_correct",\n  "detail": "All known RENAME updates (1/1) verified in rewritten AST.",\n  "applicable_rule_types": ["rename"]\n}`
   },
   explain_change: {
     name: 'explain_change',
-    latency: '< 60ms',
-    tag: 'Trust Scoring',
-    desc: 'Provides a human- and agent-readable root-cause breakdown of an API change, including 4-tier decomposed trust ratings.',
-    scenario: 'Developer or agent requests the upstream citation and testing evidence for a breaking change in transformers.',
-    request: `{\n  "method": "tools/call",\n  "params": {\n    "name": "explain_change",\n    "arguments": {\n      "target": "transformers.PreTrainedModel.from_pretrained"\n    }\n  }\n}`,
-    response: `{\n  "symbol": "transformers.PreTrainedModel.from_pretrained",\n  "trust_score": {\n    "rule_match": 1.0,\n    "test_suite_passed": true,\n    "differential_equivalence": true,\n    "source_citation": "huggingface/transformers#24874"\n  },\n  "remediation": ["Apply mechanical AST patch", "Freeze via resync.toml pin"]\n}`
+    latency: '~16ms symbol / ~1.4s cold hybrid',
+    tag: 'Hybrid GraphRAG',
+    desc: 'Provides root-cause analysis, inferred manifest/lockfile versions, decomposed trust signals, and FastEmbed+BM25 RRF search for natural-language queries.',
+    scenario: 'Developer or agent asks why `use_auth_token` broke or inspects a specific symbol or package.',
+    request: `{\n  "method": "tools/call",\n  "params": {\n    "name": "explain_change",\n    "arguments": {\n      "target": "transformers.PreTrainedModel.from_pretrained",\n      "repo_root": "."\n    }\n  }\n}`,
+    response: `{\n  "kind": "symbol",\n  "outcome": "symbol_deprecated",\n  "resolved_version": "4.35.0",\n  "options": [\n    {"action": "Sync", "command": "resync sync --apply"},\n    {"action": "Pin", "command": "resync pin transformers"}\n  ]\n}`
   },
   get_compatibility_report: {
     name: 'get_compatibility_report',
-    latency: '< 190ms',
+    latency: 'Batch MCP sweep',
     tag: 'Repository Audit',
-    desc: 'Generates a full compatibility matrix across all declared dependencies in the target workspace.',
-    scenario: 'Agent or CI inspects all repository manifests to produce an executive compatibility rating before release.',
-    request: `{\n  "method": "tools/call",\n  "params": {\n    "name": "get_compatibility_report",\n    "arguments": {\n      "repo_root": "."\n    }\n  }\n}`,
-    response: `{\n  "total_dependencies": 42,\n  "compatible": 40,\n  "actionable_deprecations": 2,\n  "provenance_verified_percent": 95.2,\n  "recommended_action": "Run resync sync --tier mechanical --apply"\n}`
+    desc: 'Evaluates mixed dependencies and symbols in one call using the repo manifest, lockfiles, and LanceDB store.',
+    scenario: 'Agent or CI audits key dependencies and API symbols before finalizing an upgrade.',
+    request: `{\n  "method": "tools/call",\n  "params": {\n    "name": "get_compatibility_report",\n    "arguments": {\n      "items": ["requests", "transformers.AutoModelForVision2Seq"],\n      "repo_root": "."\n    }\n  }\n}`,
+    response: `{\n  "summary": {\n    "total": 2,\n    "verified": 1,\n    "flagged": 1,\n    "pinned": 0,\n    "unavailable": 0\n  }\n}`
   }
 };
 

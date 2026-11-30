@@ -76,14 +76,12 @@ docs, it's stale — this file is the canonical account of what changed and why.
   `ast_grep_runner.py`'s module docstring in full before touching it — it documents ten distinct real,
   previously-shipped bugs and why each fix is shaped the way it is.
 - `src/resync/config/` — `resync.toml` schema and I/O.
-- `src/resync/verification/` — `tier.py`/`differential.py`/`trust_score.py`/`sandbox.py` are built and
-  tested for three of four verification tiers (compile-check, deprecation-window-differential,
-  oracle-signature-check); `critic.py` is a `Protocol` seam only, awaiting Phase 6's local-model-backed
-- `src/resync/server/` — 5 production MCP tools (`tools.py` for verify_package/check_symbol_exists/explain_change/get_compatibility_report, `patch_verification.py` for verify_patch_equivalence), `app.py` (real MCP stdio/Streamable-HTTP transport wiring), and `dashboard.py` (Review Dashboard, AST unified diff preview, and live decision execution).
-- `src/resync/cli/` — `main.py` (`run`, `check`, `explain`, `sync`, `serve`, `doctor`, `init`, `resolve`, `seed`, `ingest`, `mcp-config`), `scan.py` (AST symbol resolution and explainability cards), `mcp_config.py`, and `mcp_verify.py` (two-tier client verification).
-- `src/resync/adapters/` — 7 built-in language adapters (Python, Rust, TypeScript, Kotlin, Java, Go, C/C++) with dynamic entry-point discovery and polyglot monorepo manifest detection (`registry.py`).
-- `src/resync/llm/` — Phase 6's local-model-backed implementation (`generator.py`, `llama_server.py`) and critic model support.
-- `src/resync/impact_map/` — interface and policy integration wired to `resync.toml` and Review Dashboard.
+- `src/resync/verification/` — `tier.py`/`differential.py`/`trust_score.py`/`sandbox.py`/`provenance.py`/`critic.py` implement compile-check, deprecation-window-differential, oracle-signature-check, PEP 740 Sigstore provenance (`provenance.py`), OS-aware `sandbox-runtime` (Linux/macOS only) / Docker+gVisor dispatch (`sandbox.py`), and `LlamaServerCritic` (`critic.py`).
+- `src/resync/server/` — 5 production MCP tools (`tools.py` for verify_package/check_symbol_exists/explain_change/get_compatibility_report, `patch_verification.py` for verify_patch_equivalence), `app.py` (real MCP stdio/Streamable-HTTP transport wiring with `repo_root` overrides), and `dashboard.py` (Review Dashboard, AST unified diff preview, and live decision execution).
+- `src/resync/cli/` — `main.py` (`run`, `check`, `explain`, `sync`, `serve`, `dashboard`, `doctor`, `init`, `resolve`, `seed`, `ingest`, `pin`, `unpin`, `exception`, `mcp-config`), `scan.py` (Python AST symbol resolution and explainability cards), `mcp_config.py`, and `mcp_verify.py` (two-tier client verification).
+- `src/resync/adapters/` — 7 built-in language adapters (Python, Rust, TypeScript, Kotlin, Java, Go, C/C++) with dynamic entry-point discovery and polyglot monorepo manifest/OSV detection (`registry.py`); `resolve()` and `extract_api_diff()` (`griffe`) are currently implemented for Python only.
+- `src/resync/llm/` — Phase 6's local-model-backed implementation (`generator.py`, `llama_server.py`) and critic model support (requires external `llama-server` + GGUF model).
+- `src/resync/impact_map/` — Design placeholder (`__init__.py` is currently empty; sync-vs-shift graph clustering awaits Kùzu `importers_of` wiring).
 - `docs/architecture.md` (Section 4) — the authoritative record of architectural decisions (Decisions 1–6), with alternatives considered and consequences. Any significant architectural change must be documented here with full rationale; don't just change the code and leave the reasoning implicit.
 - `tests/fixtures/` — every fixture's `NOTES.md` states whether it represents a real, cited change or a
   clearly-marked synthetic one. Never present an invented example as if it were verified.

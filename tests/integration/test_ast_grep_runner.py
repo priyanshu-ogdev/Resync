@@ -280,3 +280,20 @@ def test_import_guard_does_not_catch_local_shadowing_this_is_a_known_residual_ri
         "If this assertion starts failing, real import-scope resolution has been added and this test "
         "(and the corresponding limitation note in ast_grep_runner.py) should be updated to reflect that."
     )
+
+
+def test_whole_symbol_rename_handles_classmethod_attribute_calls(tmp_path: Path) -> None:
+    target = tmp_path / "vision.py"
+    target.write_text(
+        "import transformers\n"
+        "from transformers import AutoModelForVision2Seq\n\n"
+        "m1 = AutoModelForVision2Seq.from_pretrained('repo/a')\n"
+        "m2 = transformers.AutoModelForVision2Seq.from_pretrained('repo/b')\n",
+        encoding="utf-8",
+    )
+    record = next(r for r in SEED_RECORDS if "AutoModelForVision2Seq" in r.old_symbol)
+    ast_grep_runner.apply(record, target)
+    updated = target.read_text(encoding="utf-8")
+    assert "AutoModelForVision2Seq" not in updated
+    assert "m1 = AutoModelForImageTextToText.from_pretrained('repo/a')" in updated
+    assert "m2 = transformers.AutoModelForImageTextToText.from_pretrained('repo/b')" in updated

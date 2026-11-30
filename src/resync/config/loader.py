@@ -65,18 +65,41 @@ def persist_applied_fix(repo_root: Path, applied_fix: AppliedFix) -> None:
 
 
 def persist_pin(repo_root: Path, pin: Pin) -> None:
-    """Append a Pin record back into resync.toml using tomli_w."""
+    """Upsert a Pin record into resync.toml using tomli_w (updates matching package rather than duplicating)."""
+    from resync.config.schema import _normalize_pkg_token
+
     config = load(repo_root)
+    norm_new = _normalize_pkg_token(pin.package)
+    config.pin = [p for p in config.pin if _normalize_pkg_token(p.package) != norm_new]
     config.pin.append(pin)
     path = repo_root / DEFAULT_FILENAME
     with path.open("wb") as f:
         tomli_w.dump(config.model_dump(mode="json"), f)
 
 
-def persist_exception(repo_root: Path, exception_: Exception_) -> None:
-    """Append an Exception_ record back into resync.toml using tomli_w."""
+def remove_pin(repo_root: Path, package: str) -> bool:
+    """Remove a matching Pin record from resync.toml. Returns True if at least one entry was removed."""
+    from resync.config.schema import _normalize_pkg_token
+
     config = load(repo_root)
-    config.exception.append(exception_)
+    norm_target = _normalize_pkg_token(package)
+    remaining = [p for p in config.pin if _normalize_pkg_token(p.package) != norm_target]
+    if len(remaining) == len(config.pin):
+        return False
+    config.pin = remaining
+    path = repo_root / DEFAULT_FILENAME
+    with path.open("wb") as f:
+        tomli_w.dump(config.model_dump(mode="json"), f)
+    return True
+
+
+def persist_exception(repo_root: Path, exception_: Exception_) -> None:
+    """Upsert an Exception_ record into resync.toml using tomli_w (updates matching path rather than duplicating)."""
+    config = load(repo_root)
+    norm_new = exception_.path.strip().replace("\\", "/")
+    normalized_exc = exception_.model_copy(update={"path": norm_new})
+    config.exception = [e for e in config.exception if e.path.strip().replace("\\", "/") != norm_new]
+    config.exception.append(normalized_exc)
     path = repo_root / DEFAULT_FILENAME
     with path.open("wb") as f:
         tomli_w.dump(config.model_dump(mode="json"), f)

@@ -283,6 +283,7 @@ install_resync_shim() {
     local target_bin="$1"
     local shim_path="$USER_LOCAL_BIN/resync"
     mkdir -p "$USER_LOCAL_BIN" 2>/dev/null || true
+    rm -f "$shim_path"
     cat <<EOF > "$shim_path"
 #!/usr/bin/env bash
 exec "$target_bin" "\$@"

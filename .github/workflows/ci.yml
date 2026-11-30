@@ -16,13 +16,13 @@ jobs:
   lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v4
       - name: Install uv
         uses: astral-sh/setup-uv@5a095e7a2014a4212f075830d4f7277575a9d098 # v7.3.1
         with:
           enable-cache: true
           cache-dependency-glob: "uv.lock"
-      - run: uv sync --extra server --extra cli --group dev
+      - run: uv sync --extra server --extra cli --group dev --group verify
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run mypy src/
@@ -32,37 +32,32 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.11", "3.12"]
+        python-version: ["3.11", "3.12", "3.13"]
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v4
       - name: Install uv
         uses: astral-sh/setup-uv@5a095e7a2014a4212f075830d4f7277575a9d098 # v7.3.1
         with:
           python-version: ${{ matrix.python-version }}
           enable-cache: true
           cache-dependency-glob: "uv.lock"
-      - run: uv sync --extra server --extra cli --group dev
-      - name: Install ast-grep binary (used by real, non-mocked integration tests)
-        run: pip install ast-grep-cli
+      - run: uv sync --extra server --extra cli --group dev --group verify
       - name: Unit and property-based tests
         run: uv run pytest tests/unit --cov=resync --cov-report=xml
-      - name: Integration tests
-        run: uv run pytest tests/integration
-      # Coverage floors per docs/architecture.md#7-testing-strategy--quality-pyramid: 100% on verification/ and config/knowledge schemas,
-      # 80% floor everywhere else. Enforced here once the corresponding modules have real implementations
-      # to measure — see docs/implementation-plan.md for phase sequencing.
+      - name: Integration tests (offline-safe)
+        run: uv run pytest tests/integration -m "not network"
 
   demo-regression:
     runs-on: ubuntu-latest
     needs: test
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v4
       - name: Install uv
         uses: astral-sh/setup-uv@5a095e7a2014a4212f075830d4f7277575a9d098 # v7.3.1
         with:
           enable-cache: true
-      - run: uv sync --extra server --extra cli --group dev
-      - name: Flagship demo scenario (peft/bitsandbytes fixture)
-        run: uv run pytest tests/integration/test_flagship_demo.py -v
-        # See docs/architecture.md#8-release--publishing-strategy — this is the same script rehearsed for the actual demo,
-        # automated so it can't silently regress between commits.
+      - run: uv sync --extra server --extra cli --group dev --group verify
+      - name: Ensure pip is installed inside venv for zero-deps sdist diffing
+        run: uv pip install pip
+      - name: End-to-end loop & live MCP handshake regression
+        run: uv run pytest tests/integration/test_full_loop.py tests/integration/test_mcp_verify_handshake.py -v

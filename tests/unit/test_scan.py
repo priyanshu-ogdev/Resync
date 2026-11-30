@@ -155,3 +155,27 @@ def test_discover_dependencies_polyglot_repository(tmp_path: Path) -> None:
     assert ("next", "npm") in discovered.items
     assert ("fastapi", "pypi") in discovered.items
     assert ("uvicorn", "pypi") in discovered.items
+
+
+def test_extract_fully_qualified_symbols_tracks_from_import_direct_calls(tmp_path: Path) -> None:
+    py_file = tmp_path / "direct.py"
+    py_file.write_text(
+        "from transformers import TrainingArguments, AutoModelForVision2Seq\n"
+        "from transformers import *\n"
+        "args = TrainingArguments(no_cuda=True)\n"
+        "model = AutoModelForVision2Seq.from_pretrained('m')\n"
+    )
+    symbols = extract_fully_qualified_symbols(py_file)
+    assert "transformers.TrainingArguments" in symbols
+    assert "transformers.AutoModelForVision2Seq.from_pretrained" in symbols
+    assert "transformers.*" not in symbols
+
+
+def test_resolve_pinned_version_normalizes_pep503_and_strips_req_comments(tmp_path: Path) -> None:
+    (tmp_path / "uv.lock").write_text('[[package]]\nname = "huggingface-hub"\nversion = "0.26.2"\n')
+    assert resolve_pinned_version("huggingface_hub", tmp_path) == "0.26.2"
+
+    req_dir = tmp_path / "reqs"
+    req_dir.mkdir()
+    (req_dir / "requirements.txt").write_text("my_pkg[extra]==1.2.3 ; python_version >= '3.11'  # pinned for ci\n")
+    assert resolve_pinned_version("my-pkg", req_dir) == "1.2.3"

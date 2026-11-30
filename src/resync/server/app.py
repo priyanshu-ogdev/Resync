@@ -25,7 +25,6 @@ from typing import Any
 
 from mcp.server.mcpserver import MCPServer
 
-from resync.server.dashboard import attach_dashboard
 from resync.server.patch_verification import PatchVerificationResult, verify_patch_equivalence
 from resync.server.tools import (
     VerificationResult,
@@ -57,14 +56,18 @@ def resolve_repo_root(explicit: Path | None = None) -> Path:
     return Path.cwd().resolve()
 
 
-def build_server(repo_root: Path | None = None) -> MCPServer:
+def _effective_repo_root(repo_root: str | None, default_root: Path) -> Path:
+    return Path(repo_root).expanduser().resolve() if repo_root else default_root
+
+
+def build_server(repo_root: Path | None = None, *, include_dashboard: bool = True) -> MCPServer:
     """Construct the MCPServer with the real-time gate tools registered
     (verify_package, check_symbol_exists, verify_patch_equivalence, explain_change, get_compatibility_report)
-    and attach the review dashboard endpoints.
+    and optionally attach the HTTP review dashboard endpoints.
 
-    `repo_root` here is already-resolved (see `resolve_repo_root`); this function takes the resolved value,
-    not an "explicit override", so callers that already have a concrete path (tests, `resync check`) don't
-    have to round-trip through env-var/cwd resolution just to override it.
+    `repo_root` here is already-resolved (see `resolve_repo_root`); individual tool calls may also
+    supply an optional `repo_root` override so a global MCP server (e.g. Antigravity, Cursor, or
+    Claude Desktop across multiple workspaces) can still check the caller's active project.
     """
     resolved_root = repo_root if repo_root is not None else resolve_repo_root()
     server = MCPServer(
@@ -74,6 +77,7 @@ def build_server(repo_root: Path | None = None) -> MCPServer:
             "Call verify_package before adding a new import or dependency, and check_symbol_exists before "
             "calling a function from an existing dependency, to catch deprecated/removed/renamed APIs and "
             "known advisories before they land in code. Use explain_change to inspect root causes and options. "
+            "When running as a global MCP server, pass repo_root to target a specific workspace. "
             "See docs/architecture.md#decision-3-deterministic-first-patching."
         ),
     )
@@ -82,21 +86,27 @@ def build_server(repo_root: Path | None = None) -> MCPServer:
         name="verify_package",
         description=(
             "Check whether a package is safe to add as a new dependency: confirms it exists on the "
-            "registry and has no known security advisories, honoring resync.toml pins/exceptions first."
+            "registry and has no known security advisories, honoring resync.toml pins/exceptions first. "
+            "Pass optional repo_root when running a global server across multiple projects."
         ),
     )
-    def _verify_package(package: str, ecosystem: str = "pypi") -> VerificationResult:
-        return verify_package(package, ecosystem, resolved_root)
+    def _verify_package(package: str, ecosystem: str = "pypi", repo_root: str | None = None) -> VerificationResult:
+        return verify_package(package, ecosystem, _effective_repo_root(repo_root, resolved_root))
 
     @server.tool(
         name="check_symbol_exists",
         description=(
-            "Check whether a fully-qualified symbol (module.Class.method) has a known deprecation, "
-            "removal, or rename affecting the given pinned version, honoring resync.toml pins/exceptions."
+            "Check whether a fully-qualified symbol (module.Class.method or crate::module::symbol) has a "
+            "known deprecation, removal, or rename affecting the given pinned version, honoring resync.toml "
+            "pins/exceptions. Pass optional repo_root when running a global server across multiple projects."
         ),
     )
-    def _check_symbol_exists(fully_qualified_symbol: str, pinned_version: str) -> VerificationResult:
-        return check_symbol_exists(fully_qualified_symbol, pinned_version, resolved_root)
+    def _check_symbol_exists(
+        fully_qualified_symbol: str, pinned_version: str, repo_root: str | None = None
+    ) -> VerificationResult:
+        return check_symbol_exists(
+            fully_qualified_symbol, pinned_version, _effective_repo_root(repo_root, resolved_root)
+        )
 
     @server.tool(
         name="verify_patch_equivalence",
@@ -105,36 +115,63 @@ def build_server(repo_root: Path | None = None) -> MCPServer:
             "model — this tool does not draft anything itself), hand both the original and rewritten source "
             "here for a real, deterministic check against resync's knowledge store, rather than relying on "
             "your own self-assessment. Static checks only in this version — see the tool's own module "
-            "docstring (server/patch_verification.py) for exactly what is and isn't verified."
+            "docstring (server/patch_verification.py) for exactly what is and isn't verified. "
+            "Pass optional repo_root when running a global server across multiple projects."
         ),
     )
     def _verify_patch_equivalence(
-        fully_qualified_symbol: str, old_source: str, new_source: str, pinned_version: str
+        fully_qualified_symbol: str,
+        old_source: str,
+        new_source: str,
+        pinned_version: str,
+        repo_root: str | None = None,
     ) -> PatchVerificationResult:
-        return verify_patch_equivalence(fully_qualified_symbol, old_source, new_source, pinned_version, resolved_root)
+        return verify_patch_equivalence(
+            fully_qualified_symbol,
+            old_source,
+            new_source,
+            pinned_version,
+            _effective_repo_root(repo_root, resolved_root),
+        )
 
     @server.tool(
         name="explain_change",
         description=(
             "Provide deep explainability, root cause analysis, trust score breakdown, and remediation options "
-            "([Sync], [Shift], [Pin], [Exception]) for an API change affecting a symbol or package."
+            "([Sync], [Shift], [Pin], [Exception]) for a symbol, package, or natural-language compatibility question. "
+            "Automatically resolves pinned versions from project manifests when pinned_version is omitted. "
+            "Pass optional ecosystem or repo_root when needed."
         ),
     )
-    def _explain_change(target: str, pinned_version: str | None = None) -> dict[str, Any]:
-        return explain_change(target, resolved_root, pinned_version=pinned_version)
+    def _explain_change(
+        target: str,
+        pinned_version: str | None = None,
+        ecosystem: str | None = None,
+        repo_root: str | None = None,
+    ) -> dict[str, Any]:
+        return explain_change(
+            target,
+            _effective_repo_root(repo_root, resolved_root),
+            pinned_version=pinned_version,
+            ecosystem=ecosystem,
+        )
 
     @server.tool(
         name="get_compatibility_report",
         description=(
             "Generate a batch compatibility and explainability report across multiple dependencies or symbols, "
-            "including decomposed trust scores, actionable options, and rich markdown formatting."
+            "including decomposed trust scores, actionable options, and rich markdown formatting. "
+            "Pass optional repo_root when running a global server across multiple projects."
         ),
     )
-    def _get_compatibility_report(items: list[str]) -> dict[str, Any]:
-        return get_compatibility_report(items, resolved_root)
+    def _get_compatibility_report(items: list[str], repo_root: str | None = None) -> dict[str, Any]:
+        return get_compatibility_report(items, _effective_repo_root(repo_root, resolved_root))
 
-    # Attach interactive web dashboard and REST API routes to the Starlette HTTP server
-    attach_dashboard(server, resolved_root)
+    # Attach interactive web dashboard and REST API routes for HTTP transport
+    if include_dashboard:
+        from resync.server.dashboard import attach_dashboard
+
+        attach_dashboard(server, resolved_root)
 
     return server
 
@@ -145,7 +182,7 @@ def run(transport: str = "stdio", *, repo_root: Path | None = None, port: int = 
     flag help text (`stdio | http`) predates and is simpler than the SDK's internal naming, and there's no
     reason to leak that naming difference into the user-facing flag.
     """
-    server = build_server(repo_root)
+    server = build_server(repo_root, include_dashboard=(transport == "http"))
     if transport == "http":
         # stateless_http=True per ADR 0001: Resync's tools are single-shot request/response by design, with
         # no need for the SDK's session-affinity machinery, and stateless is what lets this deploy behind an

@@ -100,3 +100,25 @@ def test_resolve_repo_root_prefers_explicit_then_env_then_cwd(tmp_path: Path, mo
     monkeypatch.delenv("RESYNC_REPO_ROOT", raising=False)
     monkeypatch.chdir(tmp_path)
     assert resolve_repo_root() == tmp_path.resolve()
+
+
+def test_mcp_tools_honor_optional_repo_root_override(tmp_path: Path) -> None:
+    """When launched globally across workspaces, passing repo_root targets that workspace's pins/store."""
+    default_repo = tmp_path / "default_ws"
+    target_repo = tmp_path / "target_ws"
+    default_repo.mkdir()
+    target_repo.mkdir()
+    (target_repo / "resync.toml").write_text(
+        '[[pin]]\npackage = "custom-pinned"\nmax_version = "1.0.0"\nreason = "frozen in target"\n'
+    )
+
+    server = build_server(default_repo)
+    result = asyncio.run(
+        server.call_tool(
+            "verify_package",
+            {"package": "custom-pinned", "ecosystem": "pypi", "repo_root": str(target_repo)},
+        )
+    )
+    assert result.is_error is not True
+    payload = "".join(getattr(block, "text", "") for block in result.content)
+    assert "pinned" in payload.lower()

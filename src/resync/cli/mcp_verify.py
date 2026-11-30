@@ -110,7 +110,10 @@ def _resolve_launch_command(repo_root: Path) -> list[str] | None:
     return [sys.executable, "-m", "resync.cli.main", "serve", "--transport", "stdio", "--repo", str(repo_root)]
 
 
-async def _run_handshake(command: list[str], timeout: float) -> HandshakeResult:
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+
+async def _run_handshake(command: list[str], timeout: float, *, cwd: Path | None = None) -> HandshakeResult:
     try:
         from mcp import ClientSession
         from mcp.client.stdio import StdioServerParameters, stdio_client
@@ -121,7 +124,7 @@ async def _run_handshake(command: list[str], timeout: float) -> HandshakeResult:
             "own dependencies (it already pins mcp>=2.0) to enable this check.",
         )
 
-    params = StdioServerParameters(command=command[0], args=command[1:])
+    params = StdioServerParameters(command=command[0], args=command[1:], cwd=str(cwd) if cwd else None)
 
     async def _handshake() -> HandshakeResult:
         async with stdio_client(params) as (read, write):
@@ -173,7 +176,7 @@ def verify_server_launch(repo_root: Path, *, timeout: float = DEFAULT_TIMEOUT_SE
             "this interpreter — can't spawn a real server process to verify against.",
             tier="B",
         )
-    result = asyncio.run(_run_handshake(command, timeout))
+    result = asyncio.run(_run_handshake(command, timeout, cwd=repo_root))
     return HandshakeResult(**{**result.__dict__, "tier": "B"})
 
 
@@ -185,14 +188,15 @@ def verify_server_launch(repo_root: Path, *, timeout: float = DEFAULT_TIMEOUT_SE
 def _run_cli(binary: str, args: list[str], *, cwd: Path, timeout: float) -> subprocess.CompletedProcess[str] | None:
     """Runs a real client CLI and returns its completed process, or `None` if the binary isn't on PATH —
     the one condition that should fall back to Tier B rather than be reported as a Tier A `failed`."""
-    if shutil.which(binary) is None:
+    resolved_bin = shutil.which(binary)
+    if resolved_bin is None:
         return None
     try:
         return subprocess.run(  # noqa: S603 — binary resolved via shutil.which just above, args are fixed literals
-            [binary, *args], cwd=cwd, capture_output=True, text=True, timeout=timeout, check=False
+            [resolved_bin, *args], cwd=cwd, capture_output=True, text=True, timeout=timeout, check=False
         )
     except subprocess.TimeoutExpired:
-        return subprocess.CompletedProcess(args=[binary, *args], returncode=-1, stdout="", stderr="timed out")
+        return subprocess.CompletedProcess(args=[resolved_bin, *args], returncode=-1, stdout="", stderr="timed out")
 
 
 def _verify_claude_code(repo_root: Path, name: str, timeout: float) -> HandshakeResult:
@@ -203,7 +207,7 @@ def _verify_claude_code(repo_root: Path, name: str, timeout: float) -> Handshake
     proc = _run_cli("claude", ["mcp", "list"], cwd=repo_root, timeout=timeout)
     if proc is None:
         return HandshakeResult(status="unavailable", detail="'claude' CLI not found on PATH.", tier="A")
-    output = proc.stdout + proc.stderr
+    output = _ANSI_ESCAPE_RE.sub("", proc.stdout + proc.stderr)
     # Real format per live research: "<name>: ... <ready-indicator>" where the indicator is a unicode
     # check/cross — matched by the words rather than the exact glyph, since terminal encoding can mangle it.
     line = next((ln for ln in output.splitlines() if ln.strip().startswith(f"{name}:")), None)
@@ -241,7 +245,7 @@ def _verify_cursor(repo_root: Path, name: str, timeout: float) -> HandshakeResul
     proc = _run_cli("cursor-agent", ["mcp", "list"], cwd=repo_root, timeout=timeout)
     if proc is None:
         return HandshakeResult(status="unavailable", detail="'cursor-agent' CLI not found on PATH.", tier="A")
-    output = proc.stdout + proc.stderr
+    output = _ANSI_ESCAPE_RE.sub("", proc.stdout + proc.stderr)
     if any(marker in output for marker in _CURSOR_CI_APPROVAL_MARKERS) or "No MCP servers configured" in output:
         return HandshakeResult(
             status="unavailable",

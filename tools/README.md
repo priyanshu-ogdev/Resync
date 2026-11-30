@@ -25,7 +25,7 @@ Cross-platform diagnostic tool to verify that all prerequisites, binaries, and d
 - Verifies `resync` CLI command accessibility.
 - Validates zero-torch hygiene and confirms required packages (`pydantic`, `mcp`, `griffe`, `fastembed`, `lancedb`, `kuzu`).
 - Verifies registration of all 7 polyglot language adapters.
-- Inspects configuration files for detected coding agents (Google Antigravity, Claude Code, Cursor, VS Code, Zed).
+- Inspects configuration files for detected coding agents (Google Antigravity global & workspace, Claude Code, Cursor, VS Code, Zed, Windsurf, Claude Desktop).
 - Executes live MCP server protocol handshake test over stdio (5 production tools).
 - **Usage**:
   ```bash

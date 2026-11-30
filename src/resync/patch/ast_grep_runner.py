@@ -316,6 +316,12 @@ def _plan(record: KnowledgeRecord, language: str) -> list[dict[str, Any]]:
         steps.append({"pattern": f"{record.old_symbol}($$$ARGS)", "rewrite": f"{record.new_symbol}($$$ARGS)"})
         # For object-oriented methods (e.g. Java/JS/TS/Python): $OBJ.old_name(...) -> $OBJ.new_name(...)
         steps.append({"pattern": f"$OBJ.{old_name}($$$ARGS)", "rewrite": f"$OBJ.{new_name}($$$ARGS)"})
+        if lang_lower not in ("go", "golang"):
+            # Classmethod/attribute calls like OldClass.from_pretrained(...) or pkg.OldClass.from_pretrained(...)
+            steps.append({"pattern": f"{old_name}.$METHOD($$$ARGS)", "rewrite": f"{new_name}.$METHOD($$$ARGS)"})
+            steps.append(
+                {"pattern": f"$OBJ.{old_name}.$METHOD($$$ARGS)", "rewrite": f"$OBJ.{new_name}.$METHOD($$$ARGS)"}
+            )
         # For Go zero-arg and multi-arg calls:
         if lang_lower in ("go", "golang"):
             steps.append({"pattern": f"{record.old_symbol}()", "rewrite": f"{record.new_symbol}()"})

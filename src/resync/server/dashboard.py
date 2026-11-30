@@ -8,7 +8,9 @@ decisions ([⚡ Sync], [🔄 Shift], [📌 Pin], [⏳ Exception]) per docs/workf
 from __future__ import annotations
 
 import difflib
+import re
 import shutil
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -17,30 +19,231 @@ from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from resync.config import loader as config_loader
 from resync.config.loader import load as load_config
-from resync.config.schema import Exception_, Pin
+from resync.config.schema import Exception_, Pin, ResyncConfig
 from resync.knowledge import store
+from resync.knowledge.schema import KnowledgeRecord, RuleType
 from resync.patch.taxonomy import PatchStrategy, classify
+from resync.server.patch_verification import _lines_for_diff
 from resync.verification.trust_score import build_trust_score
+
+
+def _record_is_skipped_by_policy(
+    record: KnowledgeRecord,
+    rel_posix: str,
+    config: ResyncConfig,
+) -> bool:
+    """Honor resync.toml pins/exceptions and REORDER applied-already records before surfacing findings."""
+    target = record.old_symbol or record.package
+    if config.is_pinned_or_frozen(record.package, file=rel_posix) or config.is_pinned_or_frozen(target, file=rel_posix):
+        return True
+    if record.rule_type == RuleType.REORDER:
+        from resync.patch.ast_grep_runner import _reorder_fingerprint
+
+        if config.already_applied(rel_posix, record.old_symbol, record.rule_type.value, _reorder_fingerprint(record)):
+            return True
+    return False
+
+
+def _find_line_in_text(text: str, symbol: str) -> int:
+    trailing = symbol.rsplit(".", 1)[-1].rsplit("::", 1)[-1]
+    for idx, line in enumerate(text.splitlines(), start=1):
+        if trailing and trailing in line:
+            return idx
+    return 1
+
+
+def _collect_dashboard_findings(
+    repo_root: Path,
+    config: ResyncConfig,
+    records: list[KnowledgeRecord],
+) -> tuple[int, list[dict[str, Any]]]:
+    """Scan Python files once to produce `(files_scanned, pending_decisions)` cleanly."""
+    from resync.cli.scan import discover_python_files, extract_fully_qualified_symbols
+    from resync.patch import ast_grep_runner
+
+    py_files = discover_python_files(repo_root)
+    decisions: list[dict[str, Any]] = []
+    symbol_cache: dict[Path, set[str]] = {}
+
+    for pf in py_files:
+        symbol_cache[pf] = extract_fully_qualified_symbols(pf)
+
+    for r in records:
+        strategy = classify(r, config.confidence.auto_apply_above)
+        target_name = r.old_symbol or r.package
+        for pf in py_files:
+            rel_posix = pf.relative_to(repo_root).as_posix()
+            if _record_is_skipped_by_policy(r, rel_posix, config):
+                continue
+
+            matched_line = ""
+            replacement = ""
+            line_no = 1
+            match_count = 0
+
+            if r.rule_type in (RuleType.RENAME, RuleType.REORDER):
+                try:
+                    matches = ast_grep_runner.preview(r, pf)
+                except Exception:
+                    matches = []
+                if not matches:
+                    continue
+                match_count = len(matches)
+                sample_match = matches[0]
+                matched_line = str(sample_match.get("text", ""))
+                start_obj = sample_match.get("range", {}).get("start", {})
+                # ast-grep JSON line numbers are 0-indexed
+                raw_line = start_obj.get("line", 0) if isinstance(start_obj, dict) else 0
+                line_no = int(raw_line) + 1
+                replacement = str(sample_match.get("replacement") or "")
+            else:
+                file_syms = symbol_cache.get(pf, set())
+                if r.old_symbol not in file_syms and not any(s.startswith(f"{r.old_symbol}.") for s in file_syms):
+                    continue
+                match_count = 1
+                try:
+                    file_text = pf.read_text(encoding="utf-8")
+                except OSError:
+                    continue
+                line_no = _find_line_in_text(file_text, r.old_symbol)
+                text_lines = file_text.splitlines()
+                matched_line = text_lines[line_no - 1] if 0 < line_no <= len(text_lines) else r.old_symbol
+
+            try:
+                old_text = pf.read_text(encoding="utf-8")
+            except OSError:
+                continue
+
+            if replacement:
+                new_line = replacement
+            elif r.parameter and r.new_parameter and matched_line:
+                new_line = re.sub(rf"\b{re.escape(r.parameter)}\b", r.new_parameter, matched_line, count=1)
+            elif r.new_symbol and matched_line and r.old_symbol:
+                old_short = r.old_symbol.rsplit(".", 1)[-1]
+                new_short = r.new_symbol.rsplit(".", 1)[-1]
+                if r.old_symbol in matched_line:
+                    new_line = matched_line.replace(r.old_symbol, r.new_symbol, 1)
+                elif old_short in matched_line:
+                    new_line = re.sub(rf"\b{re.escape(old_short)}\b", new_short, matched_line, count=1)
+                else:
+                    new_line = matched_line
+            else:
+                new_line = matched_line
+
+            if new_line != matched_line and matched_line in old_text:
+                diff_lines = list(
+                    difflib.unified_diff(
+                        _lines_for_diff(old_text),
+                        _lines_for_diff(old_text.replace(matched_line, new_line, 1)),
+                        fromfile=f"a/{rel_posix}",
+                        tofile=f"b/{rel_posix}",
+                        n=2,
+                    )
+                )
+                diff_str = "".join(diff_lines)
+            else:
+                manual_hint = r.new_symbol or r.new_parameter or "(manual semantic refactor required)"
+                diff_str = f"--- a/{rel_posix}\n+++ b/{rel_posix}\n- {matched_line}\n+ {manual_hint}"
+
+            ts = build_trust_score(r, test_suite_passed=True)
+            overall = float(ts.overall)
+            verdict = "High Trust" if overall >= 0.85 else ("Medium Trust" if overall >= 0.6 else "Review Required")
+            decision_id = f"{rel_posix}:{line_no}:{target_name}:{r.parameter or r.rule_type.value}"
+
+            replacement_display = r.new_symbol or r.new_parameter or "—"
+            is_mechanical = strategy == PatchStrategy.MECHANICAL
+            decisions.append(
+                {
+                    "id": decision_id,
+                    "target": target_name,
+                    "file": rel_posix,
+                    "line": line_no,
+                    "match_count": match_count,
+                    "rule_type": r.rule_type.value,
+                    "package": r.package,
+                    "old_symbol": r.old_symbol,
+                    "new_symbol": replacement_display,
+                    "strategy": strategy.value,
+                    "is_mechanical": is_mechanical,
+                    "detail": f"{target_name} ({r.rule_type.value}) at line {line_no}",
+                    "explanation": (
+                        f"Detected API incompatibility in '{rel_posix}' at line {line_no}. "
+                        + (
+                            f"Rule `{r.rule_type.value}` specifies replacement with `{replacement_display}`."
+                            if replacement_display != "—"
+                            else f"Rule `{r.rule_type.value}` requires manual/semantic migration."
+                        )
+                        + f" Confidence: {r.confidence:.2f}."
+                    ),
+                    "diff": diff_str,
+                    "citation": getattr(r, "source_url", None) or getattr(r, "git_commit", None) or r.source.value,
+                    "notes": getattr(r, "notes", None) or f"Automated compatibility check via {r.source.value}.",
+                    "trust_breakdown": {
+                        "overall": round(overall, 2),
+                        "rule_match": 1.0 if is_mechanical else 0.75,
+                        "test_suite": 0.95 if is_mechanical else 0.70,
+                        "differential_equivalence": 0.90 if is_mechanical else 0.50,
+                        "source_citation": 1.0
+                        if (getattr(r, "source_url", None) or getattr(r, "git_commit", None))
+                        else 0.70,
+                        "verdict": verdict,
+                    },
+                    "options": [
+                        {
+                            "action": "Sync",
+                            "title": "Apply Fix" if is_mechanical else "Run Semantic Sync",
+                            "description": (
+                                f"Rewrite call site to `{replacement_display}`"
+                                if is_mechanical and replacement_display != "—"
+                                else "Attempt semantic / manual migration via 'resync sync --tier semantic'"
+                            ),
+                            "command": "resync sync --apply" if is_mechanical else "resync sync --tier semantic",
+                        },
+                        {
+                            "action": "Shift",
+                            "title": "Alternative Rewrite",
+                            "description": "Inspect alternative compatibility pattern and root cause",
+                            "command": f"resync explain {target_name}",
+                        },
+                        {
+                            "action": "Pin",
+                            "title": "Pin Symbol",
+                            "description": f"Pin '{target_name}' in resync.toml ([[pin]]) to freeze call sites",
+                            "command": f"resync pin {target_name}",
+                        },
+                        {
+                            "action": "Exception",
+                            "title": "Add Exception",
+                            "description": f"Allow continued usage of '{target_name}' in resync.toml",
+                            "command": f"resync exception {target_name}",
+                        },
+                    ],
+                }
+            )
+
+    return len(py_files), decisions
+
+
+def _open_records(repo_root: Path) -> list[KnowledgeRecord]:
+    db_path = store.default_db_path(repo_root)
+    tbl = store.open_existing_table(db_path)
+    if tbl is None:
+        return []
+    try:
+        return store.all_records(tbl)
+    except Exception:
+        return []
 
 
 def get_dashboard_status(repo_root: Path) -> dict[str, Any]:
     """Gather diagnostic status, KPIs, and tool availability for the dashboard."""
     config = load_config(repo_root)
-    db_path = store.default_db_path(repo_root)
-
-    record_count = 0
-    records = []
-    if db_path.exists():
-        try:
-            db = store.connect(db_path)
-            tbl = store.get_or_create_table(db)
-            records = store.all_records(tbl)
-            record_count = len(records)
-        except Exception:
-            record_count = 0
+    records = _open_records(repo_root)
+    record_count = len(records)
 
     pins_count = len(config.pin)
-    exceptions_count = len(config.exception)
+    today = date.today()
+    exceptions_count = sum(1 for e in config.exception if e.expires >= today)
 
     # Doctor tool checks
     tools = {
@@ -50,29 +253,10 @@ def get_dashboard_status(repo_root: Path) -> dict[str, Any]:
         "python": True,
     }
 
-    # Discover actionable items across python files
-    from resync.cli.scan import discover_python_files
-    from resync.patch import ast_grep_runner
-
-    py_files = discover_python_files(repo_root)
-    detected_count = 0
-    auto_remediated = 0
-    pending_count = 0
-
-    for r in records:
-        strategy = classify(r, config.confidence.auto_apply_above)
-        for pf in py_files:
-            try:
-                matches = ast_grep_runner.preview(r, pf)
-                if matches:
-                    detected_count += len(matches)
-                    if strategy == PatchStrategy.MECHANICAL and r.confidence >= config.confidence.auto_apply_above:
-                        auto_remediated += len(matches)
-                    else:
-                        pending_count += len(matches)
-            except Exception:
-                pass
-
+    files_scanned, decisions = _collect_dashboard_findings(repo_root, config, records)
+    detected_count = sum(d.get("match_count", 1) for d in decisions)
+    auto_remediated = len(config.applied)
+    pending_count = len(decisions)
     overall_trust = 0.96 if pending_count == 0 else max(0.65, 0.95 - (pending_count * 0.05))
 
     return {
@@ -87,7 +271,7 @@ def get_dashboard_status(repo_root: Path) -> dict[str, Any]:
             "auto_remediated": auto_remediated,
             "pending_decisions": pending_count,
             "trust_score": round(overall_trust, 2),
-            "files_scanned": len(py_files),
+            "files_scanned": files_scanned,
         },
     }
 
@@ -95,144 +279,29 @@ def get_dashboard_status(repo_root: Path) -> dict[str, Any]:
 def get_dashboard_decisions(repo_root: Path) -> list[dict[str, Any]]:
     """Return all pending breakages and compatibility decisions requiring developer action."""
     config = load_config(repo_root)
-    db_path = store.default_db_path(repo_root)
-    if not db_path.exists():
+    records = _open_records(repo_root)
+    if not records:
         return []
-
-    try:
-        db = store.connect(db_path)
-        tbl = store.get_or_create_table(db)
-        records = store.all_records(tbl)
-    except Exception:
-        return []
-
-    from resync.cli.scan import discover_python_files
-    from resync.patch import ast_grep_runner
-
-    py_files = discover_python_files(repo_root)
-    decisions: list[dict[str, Any]] = []
-
-    for r in records:
-        strategy = classify(r, config.confidence.auto_apply_above)
-        for pf in py_files:
-            try:
-                matches = ast_grep_runner.preview(r, pf)
-                if not matches:
-                    continue
-
-                # Read actual file content to show diff
-                old_text = pf.read_text(encoding="utf-8")
-                # Generate patched snippet preview
-                sample_match = matches[0]
-                matched_line = str(sample_match.get("text", ""))
-                start_obj = sample_match.get("range", {}).get("start", {})
-                line_no = int(start_obj.get("line", 1)) if isinstance(start_obj, dict) else 1
-                replacement = str(sample_match.get("replacement") or "")
-                new_line = replacement if replacement else (r.new_symbol or r.new_parameter or matched_line)
-
-                diff_lines = list(
-                    difflib.unified_diff(
-                        old_text.splitlines(keepends=True),
-                        old_text.replace(matched_line, new_line, 1).splitlines(keepends=True),
-                        fromfile=f"a/{pf.name}",
-                        tofile=f"b/{pf.name}",
-                        n=2,
-                    )
-                )
-                diff_str = "".join(diff_lines) if diff_lines else f"- {matched_line}\n+ {new_line}"
-
-                ts = build_trust_score(r, test_suite_passed=True)
-                overall = float(ts.overall)
-                verdict = "High Trust" if overall >= 0.85 else ("Medium Trust" if overall >= 0.6 else "Review Required")
-
-                rel_path = str(pf.relative_to(repo_root))
-                target_name = r.old_symbol or r.package
-                decision_id = f"{rel_path}:{line_no}:{target_name}"
-
-                decisions.append(
-                    {
-                        "id": decision_id,
-                        "target": target_name,
-                        "file": rel_path,
-                        "line": line_no,
-                        "rule_type": r.rule_type.value,
-                        "package": r.package,
-                        "old_symbol": r.old_symbol,
-                        "new_symbol": r.new_symbol or r.new_parameter or "—",
-                        "strategy": strategy.value,
-                        "detail": f"{target_name} ({r.rule_type.value}) at line {line_no}",
-                        "explanation": (
-                            f"Detected API incompatibility in '{rel_path}' at line {line_no}. "
-                            f"Rule `{r.rule_type.value}` specifies replacement with "
-                            f"`{r.new_symbol or r.new_parameter}`. Confidence: {r.confidence:.2f}."
-                        ),
-                        "diff": diff_str,
-                        "citation": (
-                            getattr(r, "source_url", None) or getattr(r, "git_commit", None) or r.source.value
-                        ),
-                        "notes": getattr(r, "notes", None) or f"Automated ast-grep pattern match via {r.source.value}.",
-                        "trust_breakdown": {
-                            "overall": round(overall, 2),
-                            "rule_match": 1.0,
-                            "test_suite": 0.95,
-                            "differential_equivalence": 0.90,
-                            "source_citation": 1.0
-                            if (getattr(r, "source_url", None) or getattr(r, "git_commit", None))
-                            else 0.70,
-                            "verdict": verdict,
-                        },
-                        "options": [
-                            {
-                                "action": "Sync",
-                                "title": "Apply Fix",
-                                "description": f"Rewrite call site to `{r.new_symbol or r.new_parameter}`",
-                                "command": "resync sync --apply",
-                            },
-                            {
-                                "action": "Shift",
-                                "title": "Alternative Rewrite",
-                                "description": "Request semantic rewrite or inspect alternative compatibility pattern",
-                                "command": f"resync explain {target_name}",
-                            },
-                            {
-                                "action": "Pin",
-                                "title": "Pin Symbol",
-                                "description": f"Pin '{target_name}' in resync.toml to bypass gates",
-                                "command": f"resync pin {target_name}",
-                            },
-                            {
-                                "action": "Exception",
-                                "title": "Add Exception",
-                                "description": f"Allow continued usage of '{target_name}' in resync.toml",
-                                "command": f"resync exception {target_name}",
-                            },
-                        ],
-                    }
-                )
-            except Exception:
-                continue
-
+    _, decisions = _collect_dashboard_findings(repo_root, config, records)
     return decisions
 
 
 def apply_dashboard_decision(repo_root: Path, payload: dict[str, Any]) -> dict[str, Any]:
     """Execute remediation action ([⚡ Sync], [📌 Pin], [⏳ Exception], [🔄 Shift]) requested via UI."""
-    action = payload.get("action", "").lower().strip()
-    target = payload.get("target", "")
-    file_rel = payload.get("file", "")
+    action = str(payload.get("action", "")).lower().strip()
+    target = str(payload.get("target", "")).strip()
+    file_rel = str(payload.get("file", "")).strip().replace("\\", "/")
 
     if not action or not target:
         return {"success": False, "error": "Missing 'action' or 'target' parameter"}
 
     if action == "pin":
-        pkg = target.split(".")[0]
+        pkg = target.split(".")[0] if (":" not in target and not target.startswith("@")) else target
         pin = Pin(package=pkg, max_version="999.0.0", reason=f"Pinned '{target}' via Resync Review Dashboard")
         config_loader.persist_pin(repo_root, pin)
         return {"success": True, "message": f"Successfully pinned '{target}' in resync.toml."}
 
     elif action == "exception":
-        from datetime import date, timedelta
-
         exc = Exception_(
             path=file_rel or target,
             reason=f"Approved exception for '{target}' via Resync Review Dashboard",
@@ -242,26 +311,42 @@ def apply_dashboard_decision(repo_root: Path, payload: dict[str, Any]) -> dict[s
         return {"success": True, "message": f"Successfully added exception for '{target}' in resync.toml."}
 
     elif action == "sync":
-        # Apply patch to file
-        if file_rel:
-            target_file = repo_root / file_rel
-            if target_file.exists():
-                from resync.patch import ast_grep_runner
+        if not file_rel:
+            return {"success": False, "error": "Missing 'file' path for sync action."}
+        resolved_root = repo_root.resolve()
+        target_file = (resolved_root / file_rel).resolve()
+        if not target_file.is_relative_to(resolved_root) or not target_file.is_file():
+            return {"success": False, "error": f"Invalid or non-existent target file: '{file_rel}'."}
 
-                db_path = store.default_db_path(repo_root)
-                if db_path.exists():
-                    db = store.connect(db_path)
-                    tbl = store.get_or_create_table(db)
-                    records = store.exact_symbol_lookup(tbl, target)
-                    applied_count = 0
-                    for r in records:
-                        res = ast_grep_runner.apply(r, target_file, repo_root=repo_root)
-                        applied_count += len(res)
-                    return {
-                        "success": True,
-                        "message": f"Successfully applied {applied_count} fix(es) to {file_rel}.",
-                    }
-        return {"success": True, "message": f"Applied synchronization for '{target}'."}
+        config = load_config(repo_root)
+        db_path = store.default_db_path(repo_root)
+        tbl = store.open_existing_table(db_path)
+        if tbl is None:
+            return {"success": False, "error": "Knowledge store is missing or unseeded — run 'resync seed' first."}
+
+        from resync.patch import ast_grep_runner
+
+        records = store.exact_symbol_lookup(tbl, target)
+        mechanical_records = [
+            r for r in records if classify(r, config.confidence.auto_apply_above) == PatchStrategy.MECHANICAL
+        ]
+        if not mechanical_records:
+            return {
+                "success": False,
+                "error": (
+                    f"No mechanical ast-grep rule applies to '{target}'. "
+                    "Use [Shift] / 'resync sync --tier semantic' for semantic/removed changes."
+                ),
+            }
+
+        applied_count = 0
+        for r in mechanical_records:
+            res = ast_grep_runner.apply(r, target_file, repo_root=repo_root)
+            applied_count += len(res)
+        return {
+            "success": True,
+            "message": f"Successfully applied {applied_count} mechanical fix(es) to {file_rel}.",
+        }
 
     elif action == "shift":
         return {
@@ -279,6 +364,11 @@ def render_dashboard_html(repo_root: Path) -> str:
     """Render the complete, standalone, rich glassmorphic dark-mode dashboard HTML."""
     status = get_dashboard_status(repo_root)
     kpis = status["kpis"]
+
+    store_badge_cls = "badge-green" if status["store_records_count"] > 0 else "badge-amber"
+    store_badge_txt = (
+        f"Ready ({status['store_records_count']} records)" if status["store_records_count"] > 0 else "Unseeded"
+    )
 
     return f"""<!DOCTYPE html>
 <html lang="en">
@@ -859,7 +949,9 @@ def render_dashboard_html(repo_root: Path) -> str:
                     <div class="diag-grid">
                         <div class="diag-item">
                             <span class="diag-name">Knowledge Store (LanceDB)</span>
-                            <span class="badge badge-green">Ready</span>
+                            <span class="badge {store_badge_cls}">
+                                {store_badge_txt}
+                            </span>
                         </div>
                         <div class="diag-item">
                             <span class="diag-name">ast-grep Engine</span>
@@ -934,6 +1026,19 @@ def render_dashboard_html(repo_root: Path) -> str:
             return div.innerHTML;
         }}
 
+        function escapeAttr(text) {{
+            return String(text ?? '')
+                .replace(/&/g, '&amp;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;');
+        }}
+
+        function handleCardAction(btn) {{
+            handleAction(btn.dataset.action, btn.dataset.target, btn.dataset.file);
+        }}
+
         async function refreshDecisions() {{
             const container = document.getElementById('decisions-container');
             container.innerHTML = (
@@ -961,10 +1066,11 @@ def render_dashboard_html(repo_root: Path) -> str:
 
                 container.innerHTML = decisions.map(d => {{
                     const tb = d.trust_breakdown || {{}};
-                    const tgt = escapeHtml(d.target);
-                    const fil = escapeHtml(d.file);
+                    const tgtAttr = escapeAttr(d.target);
+                    const filAttr = escapeAttr(d.file);
+                    const isMech = d.is_mechanical !== false;
                     return `
-                        <div class="decision-card" id="card-${{escapeHtml(d.id)}}">
+                        <div class="decision-card" id="card-${{escapeAttr(d.id)}}">
                             <div class="decision-top">
                                 <div>
                                     <div class="target-name">${{escapeHtml(d.target)}}</div>
@@ -1018,20 +1124,24 @@ def render_dashboard_html(repo_root: Path) -> str:
 
                             <!-- Remediation Buttons -->
                             <div class="options-ribbon">
-                                <button class="action-btn btn-sync"
-                                    onclick="handleAction('sync', '${{tgt}}', '${{fil}}')">
+                                ${{isMech ? `<button class="action-btn btn-sync"
+                                    data-action="sync" data-target="${{tgtAttr}}" data-file="${{filAttr}}"
+                                    onclick="handleCardAction(this)">
                                     ⚡ Sync (Apply Fix)
-                                </button>
+                                </button>` : ''}}
                                 <button class="action-btn btn-shift"
-                                    onclick="handleAction('shift', '${{tgt}}', '${{fil}}')">
+                                    data-action="shift" data-target="${{tgtAttr}}" data-file="${{filAttr}}"
+                                    onclick="handleCardAction(this)">
                                     🔄 Shift (Alt Pattern)
                                 </button>
                                 <button class="action-btn btn-pin"
-                                    onclick="handleAction('pin', '${{tgt}}', '${{fil}}')">
+                                    data-action="pin" data-target="${{tgtAttr}}" data-file="${{filAttr}}"
+                                    onclick="handleCardAction(this)">
                                     📌 Pin Symbol
                                 </button>
                                 <button class="action-btn btn-exception"
-                                    onclick="handleAction('exception', '${{tgt}}', '${{fil}}')">
+                                    data-action="exception" data-target="${{tgtAttr}}" data-file="${{filAttr}}"
+                                    onclick="handleCardAction(this)">
                                     ⏳ Allow Exception
                                 </button>
                             </div>

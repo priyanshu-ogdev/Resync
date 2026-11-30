@@ -8,6 +8,9 @@ For a high-level introduction and quick start, see the root [`README.md`](../REA
 
 ## Core Reading Order
 
+0. **[`executive-and-technical-guide.md`](executive-and-technical-guide.md)** — **Executive Brief & Engineering Reference** *(Recommended Start)*
+   Role-tailored overview covering business ROI, a candid **v0.1.0 readiness matrix** (production-ready vs. partial/scaffolded), measured latencies, system data flows, and Antigravity IDE integration.
+
 1. **[`PRD.md`](PRD.md)** — **Product Requirements Document**
    The *what and why*: problem statement (code rot + agent slopsquatting), user personas, functional and non-functional requirements, verification gates, and explicit scope boundaries.
 
