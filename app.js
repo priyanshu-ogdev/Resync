@@ -211,10 +211,10 @@ const MCP_TOOLS = {
     name: 'verify_package',
     latency: '~0.7ms cached / ~1.4s live HTTP',
     tag: 'Real-Time Gate',
-    desc: 'Checks if an agent-invoked package exists on PyPI/npm and verifies OSV.dev advisories across 7 ecosystems, honoring resync.toml pins first.',
+    desc: 'Checks package existence natively on PyPI, npm, and crates.io plus version-scoped OSV.dev advisories (supporting optional locked version & repo_root), honoring resync.toml pins first.',
     scenario: 'AI agent hallucinated `transformers-quant-v2` during refactoring. Resync intercepts and halts execution before code is committed.',
-    request: `{\n  "method": "tools/call",\n  "params": {\n    "name": "verify_package",\n    "arguments": {\n      "package": "transformers-quant-v2",\n      "ecosystem": "pypi",\n      "repo_root": "."\n    }\n  }\n}`,
-    response: `{\n  "outcome": "package_not_found",\n  "detail": "transformers-quant-v2 was not found on PyPI.",\n  "explanation": "Package 'transformers-quant-v2' does not exist on the pypi registry...",\n  "trust_breakdown": {"overall": 0.0, "verdict": "Blocked / Advisory Flagged"}\n}`
+    request: `{\n  "method": "tools/call",\n  "params": {\n    "name": "verify_package",\n    "arguments": {\n      "package": "transformers-quant-v2",\n      "ecosystem": "pypi",\n      "version": null,\n      "repo_root": "."\n    }\n  }\n}`,
+    response: `{\n  "outcome": "package_not_found",\n  "detail": "transformers-quant-v2 was not found on PyPI.",\n  "explanation": "Package 'transformers-quant-v2' was not found in the pypi registry...",\n  "trust_breakdown": {"overall": 0.0, "verdict": "Blocked / Advisory Flagged"}\n}`
   },
   check_symbol_exists: {
     name: 'check_symbol_exists',
@@ -232,7 +232,7 @@ const MCP_TOOLS = {
     desc: 'Performs execution-free static Python AST checks (calls, keywords, ast.alias imports, partial fixes) on agent-drafted code rewrites before saving.',
     scenario: 'Agent proposes an AST rename of `use_auth_token` to `token`. Resync confirms the known rename is cleanly applied.',
     request: `{\n  "method": "tools/call",\n  "params": {\n    "name": "verify_patch_equivalence",\n    "arguments": {\n      "fully_qualified_symbol": "transformers.PreTrainedModel.from_pretrained",\n      "old_source": "AutoModel.from_pretrained('bert-base', use_auth_token=key)",\n      "new_source": "AutoModel.from_pretrained('bert-base', token=key)",\n      "pinned_version": "4.35.0",\n      "repo_root": "."\n    }\n  }\n}`,
-    response: `{\n  "outcome": "likely_correct",\n  "detail": "All known RENAME updates (1/1) verified in rewritten AST.",\n  "applicable_rule_types": ["rename"]\n}`
+    response: `{\n  "outcome": "likely_correct",\n  "detail": "new_source structurally reflects the known change's expected identifiers.",\n  "trust_breakdown": {"overall": 0.95, "rule_match": 1.0, "differential_equivalence": 0.9, "verdict": "Likely Correct"}\n}`
   },
   explain_change: {
     name: 'explain_change',

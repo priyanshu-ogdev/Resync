@@ -11,6 +11,11 @@
 [![Adapters](https://img.shields.io/badge/adapters-7%20languages-teal.svg)](docs/multi-language-adapters.md)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
+<br><br>
+<a href="https://priyanshu-ogdev.github.io/Resync/">
+  <img src="assets/projects/resync.webp" alt="Resync: AI-Native Dependency Compatibility & Real-Time MCP AST Engine" width="840" />
+</a>
+
 </div>
 
 ---

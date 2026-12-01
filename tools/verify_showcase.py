@@ -18,8 +18,19 @@ def main() -> None:
         )
         print(f"Parity verified: {name}")
 
+    # 1b. Binary image asset parity (assets/projects/resync.webp <-> docs/assets/projects/resync.webp)
+    root_thumb = root / "assets" / "projects" / "resync.webp"
+    docs_thumb = root / "docs" / "assets" / "projects" / "resync.webp"
+    assert root_thumb.exists(), f"Missing thumbnail asset: {root_thumb}"
+    assert docs_thumb.exists(), f"Missing docs thumbnail asset: {docs_thumb}"
+    assert root_thumb.read_bytes() == docs_thumb.read_bytes(), "Thumbnail WebP mismatch between root and docs/"
+    print("Binary parity verified: assets/projects/resync.webp")
+
     # 2. HTML Validation
     html_content = (root / "docs" / "index.html").read_text(encoding="utf-8")
+    assert 'property="og:image"' in html_content, "Missing og:image meta tag in index.html"
+    assert 'name="twitter:image"' in html_content, "Missing twitter:image meta tag in index.html"
+    assert 'src="assets/projects/resync.webp"' in html_content, "Missing visible thumbnail <img> in index.html"
     ids = set(re.findall(r'id=["\']([^"\']+)["\']', html_content))
     hrefs = set(re.findall(r'href=["\']#([^"\']+)["\']', html_content))
 

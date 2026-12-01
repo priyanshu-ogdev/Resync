@@ -9,9 +9,14 @@
   <meta property="og:description" content="Real-time MCP prevention against AI package hallucination, slopsquatting, and silent API drift with deterministic AST rewrites and PEP 740 provenance.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://priyanshu-ogdev.github.io/Resync/">
+  <meta property="og:image" content="https://priyanshu-ogdev.github.io/Resync/assets/projects/resync.webp">
+  <meta property="og:image:type" content="image/webp">
+  <meta property="og:image:width" content="1280">
+  <meta property="og:image:height" content="720">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Resync | AI-Native Compatibility Engine">
   <meta name="twitter:description" content="Deterministic AST rewrites, real-time MCP prevention against package hallucination, and 7-language support.">
+  <meta name="twitter:image" content="https://priyanshu-ogdev.github.io/Resync/assets/projects/resync.webp">
   <link rel="stylesheet" href="style.css">
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%230284c7'><path d='M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5'/></svg>">
   <style>
@@ -154,7 +159,7 @@
         </div>
         <div class="badge-item">
           <span class="badge-dot cyan"></span>
-          <span>7 Manifest Adapters (Python-First)</span>
+          <span>7 Lockfile &amp; AST Adapters</span>
         </div>
         <div class="badge-item">
           <span class="badge-dot green"></span>
@@ -207,10 +212,25 @@
             <div><span class="t-cyan">$</span> resync doctor</div>
             <div class="t-muted">Verifying system prerequisites and polyglot adapters...</div>
             <div class="t-green">✔ Python: 3.13.9 | uv: 0.12.17 | ast-grep: 0.45.3 native binary</div>
-            <div class="t-green">✔ Adapters active: Python (full) + Rust, TypeScript, Go, Kotlin, Java, C/C++ (manifests + OSV)</div>
+            <div class="t-green">✔ Adapters active: Python (full) + Rust, TypeScript, Go, Kotlin, Java, C/C++ (lockfiles + OSV + ast-grep sync)</div>
             <div class="t-cyan">✔ Provenance & Advisory APIs: PyPI, OSV.dev, and Sigstore TUF reachable (PEP 740)</div>
             <div class="t-green">✔ Knowledge Store: 14 curated transformers seeds + on-demand Griffe ingestion</div>
           </div>
+        </div>
+      </div>
+
+      <!-- Visual Architecture & Portfolio Preview Card -->
+      <div class="holo-card showcase-preview-frame">
+        <img
+          src="assets/projects/resync.webp"
+          alt="Resync: AI-Native Dependency Compatibility &amp; Real-Time MCP AST Engine Visual Preview"
+          class="showcase-preview-img"
+          width="1280"
+          height="720"
+        >
+        <div class="showcase-preview-caption">
+          <span><strong>Visual Engine Overview</strong> &middot; Deterministic AST Shield, Lockfile OSV Gate &amp; Dual-Speed MCP Architecture</span>
+          <span>1280 &times; 720 WebP</span>
         </div>
       </div>
 
@@ -781,7 +801,7 @@
         <div class="section-tag">Universal Polyglot Architecture</div>
         <h2 class="section-title">7 Built-In Language Adapters</h2>
         <p class="section-desc">
-          Manifest discovery &amp; OSV advisory checks work across all 7 ecosystems via dynamic entry-points; deep <code>uv</code> resolution, <code>griffe</code> diffing, PEP 740 provenance, and CLI AST symbol scanning currently target Python.
+          Manifest &amp; lockfile discovery (<code>uv.lock</code>, <code>Cargo.lock</code>, <code>package-lock.json</code>), version-scoped OSV advisory checks, and mechanical <code>ast-grep</code> sync work across detected adapters; deep <code>uv</code> resolution, <code>griffe</code> API diffing, PEP 740 provenance, and CLI AST symbol extraction target Python.
         </p>
       </div>
 
@@ -820,11 +840,11 @@
           </div>
           <div class="adapter-detail-row">
             <span class="detail-label">Scope</span>
-            <span class="detail-val">Manifests + OSV (`::` MCP + ast-grep)</span>
+            <span class="detail-val">crates.io + Cargo.lock OSV + <code>::</code> MCP</span>
           </div>
           <div class="adapter-detail-row">
             <span class="detail-label">AST Engine</span>
-            <span class="detail-val">ast-grep (Rust wrapper)</span>
+            <span class="detail-val">ast-grep (Rust <code>sync</code> / Dashboard)</span>
           </div>
         </div>
 
@@ -837,15 +857,15 @@
           </div>
           <div class="adapter-detail-row">
             <span class="detail-label">Manifests</span>
-            <span class="detail-val">package.json (all dep groups)</span>
+            <span class="detail-val">package.json, package-lock.json</span>
           </div>
           <div class="adapter-detail-row">
             <span class="detail-label">Scope</span>
-            <span class="detail-val">npm + scoped fallback + OSV</span>
+            <span class="detail-val">npm + lockfile OSV + property regex</span>
           </div>
           <div class="adapter-detail-row">
             <span class="detail-label">AST Engine</span>
-            <span class="detail-val">ast-grep (TS / TSX / JS wrapper)</span>
+            <span class="detail-val">ast-grep (TS / TSX / JS <code>sync</code>)</span>
           </div>
         </div>
 
@@ -952,7 +972,7 @@
           <div class="agent-avatar">AG</div>
           <div class="agent-meta">
             <h4>Google Antigravity</h4>
-            <p>.agents/mcp_config.json</p>
+            <p>~/.gemini/config/ &amp; .agents/ (MCP + SKILL.md)</p>
           </div>
         </div>
 
