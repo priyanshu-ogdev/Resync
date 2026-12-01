@@ -92,7 +92,7 @@ sequenceDiagram
     CLI->>Config: Generate configuration & scaffold MCP templates
     CLI->>DB: Seed verified breaking change facts
     Dev->>CLI: resync doctor --fix
-    CLI-->>Dev: Environment healthy (9/9 checks OK)
+    CLI-->>Dev: Environment healthy (11/11 checks OK)
 
     Note over Dev,MCP: Speed 1: Real-Time Agent Interception (<200ms)
     Dev->>MCP: check_symbol_exists("transformers.PreTrainedModel.from_pretrained")
@@ -190,22 +190,22 @@ Verify that your local environment, compilers, native binaries, and database fil
 resync doctor --fix
 ```
 
-`resync doctor` inspects 9 subsystems:
+`resync doctor` inspects 11 diagnostics across environment, tooling, config, stores, agent links, and live endpoints:
 - **Python Runtime:** Python 3.11+ verified.
 - **Native Package Manager:** `uv` installed and on `PATH`.
 - **AST Parser:** `ast-grep` native binary verified.
-- **Embedded Vector DB:** LanceDB store verified at `.resync/knowledge.lancedb`.
-- **Embedded Graph DB:** Kùzu Cypher graph verified at `.resync/graph.kuzu`.
-- **Lightweight Embeddings:** FastEmbed ONNX quantized model (`nomic-embed-text-v1.5-Q`) cached locally.
-- **Language Adapters:** All 7 built-in polyglot language adapters registered.
-- **Configuration Hygiene:** `resync.toml` schema and pins valid.
-- **Agent Handshakes:** Active editor MCP client configs verified.
+- **Configuration Hygiene:** `resync.toml` mode and pins validated.
+- **Embedded Vector DB:** LanceDB store checked at `.resync/knowledge.lancedb` (populated via `resync seed` / `resync ingest`).
+- **Project Manifest:** Active manifests and lockfiles detected (`pyproject.toml`, `uv.lock`, `Cargo.toml`, `package.json`, etc.).
+- **Agent Configurations:** Global & workspace IDE registrations audited (Antigravity, Claude Code, Cursor, VS Code, Zed, Windsurf).
+- **Upstream Reachability & Cache:** Live HTTP probes against PyPI, OSV.dev Advisory API, Sigstore TUF, plus local package cache stats.
+- **Language Adapters:** All 7 built-in polyglot language adapters auto-discovered via entry-points.
 
 ---
 
 ### Step 4: Repository Scanning & Explainability Cards (`resync check` & `resync explain`)
 
-Scan your repository to locate outdated call sites without touching external networks:
+Scan any repository's declared dependencies (lockfile-scoped via `uv.lock`, `requirements*.txt`, `Cargo.lock`, `package-lock.json` against PyPI, npm, `crates.io`, and OSV.dev) alongside Python AST call sites (use `--no-provenance` to skip Sigstore bundle verification):
 
 ```bash
 resync check --explain
@@ -356,6 +356,61 @@ Resolved 3 package(s)
 
 ---
 
+## 🔌 Integration Walkthrough (Existing Projects, AI IDEs & CI/CD)
+
+### 1. Integrating into Any Existing Project (Standalone, Zero-MCP)
+
+Even without configuring an AI coding assistant, Resync runs as a standalone compatibility gate against any local codebase (Python, Rust, TypeScript/JS, Go, Kotlin, Java, or C/C++):
+
+1. **Non-destructive baseline audit (zero files created in the target repo)**:
+   ```bash
+   resync doctor /path/to/your-project
+   resync check /path/to/your-project --no-provenance --explain
+   ```
+   - Automatically detects polyglot manifests (`pyproject.toml`, `Cargo.toml`, `package.json`, `go.mod`, etc.), resolves concrete lockfile versions (`uv.lock`, `requirements*.txt`, `Cargo.lock`, `package-lock.json`), skips internal Cargo `{ path = ... }` workspace crates, and flags real advisories + stale Python call sites.
+2. **Initialize repository policy & knowledge store**:
+   ```bash
+   resync init /path/to/your-project --yes
+   # Optional: ingest API diffs between specific Python releases into .resync/knowledge.lancedb
+   resync ingest transformers 4.31.0 4.32.0 --apply --repo /path/to/your-project
+   ```
+3. **Triage findings via CLI governance or the Review Dashboard**:
+   ```bash
+   # Preview or apply deterministic ast-grep fixes (.py, .rs, .ts, .js):
+   resync sync /path/to/your-project --tier mechanical --explain
+   resync sync /path/to/your-project --tier mechanical --apply
+
+   # Or freeze / exempt specific dependencies or legacy files in resync.toml:
+   resync pin tokio --max-version 1.53.1 --reason "defer upgrade" --repo /path/to/your-project
+   resync exception src/legacy.py --days 90 --repo /path/to/your-project
+   resync dashboard /path/to/your-project
+   ```
+4. **Automate in CI / GitHub Actions**:
+   ```yaml
+   - name: Run Resync Compatibility Gate
+     run: resync check . --no-provenance --explain
+   ```
+
+### 2. Integrating with Google Antigravity, Cursor, Claude Code, VS Code & Zed
+
+1. **One-command auto-configuration**:
+   ```bash
+   # Global + workspace config & skills for detected editors (add --all to scaffold all team templates):
+   resync mcp-config-auto --repo /path/to/your-project
+   ```
+   - **Google Antigravity Two-Layer Sync**: Registers `"resync"` in `~/.gemini/config/mcp_config.json` (and `.agents/mcp_config.json`) **plus** copies behavioral workflow instructions (`SKILL.md`) into `~/.gemini/config/skills/resync/SKILL.md` and `.agents/skills/resync/SKILL.md` (automatically unignoring `.agents/skills/resync/SKILL.md` in `.gitignore` if `.agents/` is ignored).
+   - **Multi-workspace targeting**: When running as a global stdio server, Antigravity inherits each workspace's root as `cwd`, and all 5 MCP tools accept an optional `repo_root` argument to query across repositories cleanly. In uninitialized repositories, package/CVE verification (`verify_package`, `get_compatibility_report`) works immediately while symbol checks fail closed (`check_unavailable`) until `resync seed` runs.
+   - **Verify protocol & skill sync**: Run `python tools/verify_install.py` (confirms binaries, zero-torch hygiene, IDE config/skill paths, and a live `stdio` MCP handshake). After upgrading Resync, restart/reload the server inside Antigravity's *Manage MCP Servers* panel so cached tool schemas update.
+
+### 3. Clean Uninstallation & Removal
+
+To remove Resync's local MCP integration and temporary stores cleanly:
+1. Remove `"resync"` from `"mcpServers"` in `~/.gemini/config/mcp_config.json` (and delete `~/.gemini/config/skills/resync/`) or project `.mcp.json` / `.agents/` / `.cursor/` / `.vscode/` / `.zed/` files.
+2. Delete the local launcher binary (`~/.local/bin/resync.exe` on Windows or `~/.local/bin/resync` / `uv tool uninstall resync-mcp` on POSIX) after closing IDE hosts.
+3. Run `python tools/clean.py --include-data` inside a checkout to purge `.resync/`, test caches, and bytecode.
+
+---
+
 ## 🛠️ CLI Command Reference
 
 Resync exposes a unified, scriptable CLI built with Typer and Rich:
@@ -369,7 +424,7 @@ Resync exposes a unified, scriptable CLI built with Typer and Rich:
 | `resync dashboard` | Launch the interactive Starlette Review Dashboard in your browser. | `resync dashboard --port 8787` |
 | `resync serve` | Launch the live MCP server over stdio or Streamable HTTP. | `resync serve --transport stdio` |
 | `resync init` | Guided interactive setup wizard; writes `resync.toml` and seeds stores. | `resync init --yes` |
-| `resync doctor` | Diagnostics across 9 subsystems with interactive `--fix` repair. | `resync doctor --fix` |
+| `resync doctor` | Diagnostics across 11 checks with interactive `--fix` repair. | `resync doctor --fix` |
 | `resync resolve` | Resolve dependencies with uv and verify PEP 740 supply-chain provenance. | `resync resolve "transformers>=4.30"` |
 | `resync ingest` | Ingest breaking API changes between package versions via static AST diffing. | `resync ingest transformers 4.31.0 4.32.0` |
 | `resync seed` | Seed LanceDB & Kùzu with built-in verified breaking change records. | `resync seed --force` |
