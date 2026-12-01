@@ -41,6 +41,8 @@ from resync.knowledge.schema import KnowledgeRecord, RuleType
 
 _PYPI_BASE = "https://pypi.org/pypi"
 _NPM_BASE = "https://registry.npmjs.org"
+_CRATES_BASE = "https://crates.io/api/v1/crates"
+_CRATES_HEADERS = {"User-Agent": "resync-mcp/0.1 (https://github.com/priyanshu-ogdev/Resync)"}
 _OSV_URL = "https://api.osv.dev/v1/query"
 _DEFAULT_TIMEOUT = 10.0
 _DEFAULT_CACHE_TTL = 300.0  # seconds
@@ -72,7 +74,7 @@ class _PackageCacheEntry:
     expires_at: float
 
 
-_package_cache: dict[tuple[str, str], _PackageCacheEntry] = {}
+_package_cache: dict[tuple[str, str, str], _PackageCacheEntry] = {}
 _package_cache_lock = threading.Lock()
 _cache_stats: dict[str, int] = {"hits": 0, "misses": 0}
 
@@ -544,23 +546,135 @@ def _enrich_symbol_result(
     )
 
 
+def _check_registry_and_osv(
+    http_client: httpx.Client,
+    query_pkg: str,
+    eco_norm: str,
+    explicit_version: str | None,
+) -> tuple[VerificationResult, str | None]:
+    """Query a native registry (PyPI, npm, or crates.io) for existence & latest version, then OSV.dev."""
+    registry_label = "PyPI" if eco_norm == "pypi" else ("npm registry" if eco_norm == "npm" else "crates.io")
+    if eco_norm == "npm":
+        encoded = urllib.parse.quote(query_pkg, safe="@")
+        url = f"{_NPM_BASE}/{encoded}/latest"
+        headers: dict[str, str] = {}
+        ver_sep = "@"
+        display_eco = "npm"
+    elif eco_norm == "crates":
+        encoded = urllib.parse.quote(query_pkg, safe="")
+        url = f"{_CRATES_BASE}/{encoded}"
+        headers = _CRATES_HEADERS
+        ver_sep = "@"
+        display_eco = "crates.io"
+    else:
+        encoded = urllib.parse.quote(query_pkg, safe="")
+        url = f"{_PYPI_BASE}/{encoded}/json"
+        headers = {}
+        ver_sep = "=="
+        display_eco = "PyPI"
+
+    try:
+        reg_resp = http_client.get(url, headers=headers) if headers else http_client.get(url)
+        if eco_norm == "npm" and reg_resp.status_code == 404 and query_pkg.startswith("@"):
+            root_resp = http_client.get(f"{_NPM_BASE}/{encoded}")
+            if root_resp.status_code == 200:
+                reg_resp = root_resp
+    except httpx.HTTPError as exc:
+        return (
+            VerificationResult(
+                outcome=VerificationOutcome.CHECK_UNAVAILABLE,
+                detail=f"Could not reach {registry_label} to check {query_pkg}: {exc}. "
+                "Not a verdict — retry, or check network/proxy configuration.",
+            ),
+            None,
+        )
+
+    if reg_resp.status_code == 404:
+        return (
+            VerificationResult(
+                outcome=VerificationOutcome.PACKAGE_NOT_FOUND,
+                detail=f"{query_pkg} was not found on {registry_label}.",
+            ),
+            None,
+        )
+
+    latest_ver: str | None = None
+    try:
+        reg_resp.raise_for_status()
+        reg_json = reg_resp.json()
+        if eco_norm == "npm":
+            latest_ver = reg_json.get("version") or reg_json.get("dist-tags", {}).get("latest")
+        elif eco_norm == "crates":
+            crate_info = reg_json.get("crate", {}) if isinstance(reg_json, dict) else {}
+            latest_ver = crate_info.get("max_stable_version") or crate_info.get("newest_version")
+        else:
+            latest_ver = reg_json.get("info", {}).get("version")
+
+        target_ver = explicit_version or latest_ver
+        osv_payload: dict[str, Any] = {"package": {"name": query_pkg, "ecosystem": _OSV_ECOSYSTEM_NAMES[eco_norm]}}
+        if target_ver:
+            osv_payload["version"] = target_ver
+        osv_response = http_client.post(_OSV_URL, json=osv_payload)
+        osv_response.raise_for_status()
+    except httpx.HTTPError as exc:
+        return (
+            VerificationResult(
+                outcome=VerificationOutcome.CHECK_UNAVAILABLE,
+                detail=(
+                    f"{query_pkg} exists on {display_eco}, but the advisory check against OSV.dev failed: {exc}. "
+                    "Not a verdict either way — this is a transport/API failure, not a confirmed-clean result."
+                ),
+            ),
+            explicit_version or latest_ver,
+        )
+
+    vulns = osv_response.json().get("vulns", [])
+    checked_ver = explicit_version or latest_ver
+    ver_display = f"{ver_sep}{checked_ver}" if checked_ver else ""
+    if vulns:
+        ids = ", ".join(v.get("id", "?") for v in vulns[:5])
+        more = f" (+{len(vulns) - 5} more)" if len(vulns) > 5 else ""
+        plural = "advisory" if len(vulns) == 1 else "advisories"
+        return (
+            VerificationResult(
+                outcome=VerificationOutcome.ADVISORY_FLAGGED,
+                detail=f"{query_pkg}{ver_display} has {len(vulns)} known {plural}: {ids}{more}",
+            ),
+            checked_ver,
+        )
+
+    if explicit_version:
+        latest_suffix = f", latest: {latest_ver}" if latest_ver else ""
+        ver_note = f" (checked version: {explicit_version}{latest_suffix})"
+    else:
+        ver_note = f" (latest: {latest_ver})" if latest_ver else ""
+    return (
+        VerificationResult(
+            outcome=VerificationOutcome.OK,
+            detail=f"{query_pkg} exists on {display_eco}{ver_note} with no known advisories.",
+        ),
+        checked_ver,
+    )
+
+
 def verify_package(
     package: str,
     ecosystem: str,
     repo_root: Path,
     *,
+    version: str | None = None,
     client: httpx.Client | None = None,
 ) -> VerificationResult:
     """MCP tool: called before an agent writes a new import or dependency addition.
 
     Checks, in order: resync.toml pins/exceptions (short-circuit, same as check_symbol_exists), registry
-    existence, then known advisories for the package's current latest version. `client` is injectable
-    specifically so tests can pass an `httpx.Client(transport=httpx.MockTransport(...))` — see module
-    docstring — without this function needing a separate "test mode" branch.
+    existence (PyPI, npm, crates.io), then known advisories on OSV.dev scoped to `version` (when supplied)
+    or the registry's latest version.
     """
     package_clean = package.strip()
     eco_norm = ecosystem.lower().strip()
     query_pkg = package_clean.split("[", 1)[0].strip() if eco_norm == "pypi" else package_clean
+    explicit_ver = version.strip() if version and version.strip() else None
 
     config = load_config(repo_root)
     if config.is_pinned_or_frozen(package_clean) or (
@@ -573,7 +687,7 @@ def verify_package(
         return _enrich_package_result(res, package_clean, eco_norm)
 
     owns_client = client is None
-    cache_key = (query_pkg.lower(), eco_norm)
+    cache_key = (query_pkg.lower(), eco_norm, explicit_ver or "")
     if owns_client:
         now = time.monotonic()
         with _package_cache_lock:
@@ -590,24 +704,22 @@ def verify_package(
     latest_ver: str | None = None
     try:
         result: VerificationResult
-        if eco_norm not in ("pypi", "npm") and eco_norm not in _OSV_ECOSYSTEM_NAMES:
+        if eco_norm not in ("pypi", "npm", "crates") and eco_norm not in _OSV_ECOSYSTEM_NAMES:
             result = VerificationResult(
                 outcome=VerificationOutcome.CHECK_UNAVAILABLE,
                 detail=f"Ecosystem '{ecosystem}' is not yet checked against a supported registry or advisory "
-                "database. PyPI and npm include registry existence checks; crates/maven/go/conan/rubygems/"
+                "database. PyPI, npm, and crates include registry existence checks; maven/go/conan/rubygems/"
                 "nuget/packagist/hex/pub/swift use OSV.dev advisory-only checks (no registry existence "
                 "confirmation). Add the ecosystem to _OSV_ECOSYSTEM_NAMES to enable advisory coverage.",
             )
-        elif eco_norm not in ("pypi", "npm"):
-            # OSV-supported ecosystem: advisory check only (no registry existence check).
-            # The OSV.dev API is called without a version (omitting `version` queries all known versions);
-            # this catches any known advisory for the package regardless of which version is in use.
+        elif eco_norm not in ("pypi", "npm", "crates"):
             osv_eco = _OSV_ECOSYSTEM_NAMES[eco_norm]
+            osv_payload: dict[str, Any] = {"package": {"name": query_pkg, "ecosystem": osv_eco}}
+            if explicit_ver:
+                osv_payload["version"] = explicit_ver
+                latest_ver = explicit_ver
             try:
-                osv_response = http_client.post(
-                    _OSV_URL,
-                    json={"package": {"name": query_pkg, "ecosystem": osv_eco}},
-                )
+                osv_response = http_client.post(_OSV_URL, json=osv_payload)
                 osv_response.raise_for_status()
             except httpx.HTTPError as exc:
                 result = VerificationResult(
@@ -631,136 +743,8 @@ def verify_package(
                         detail=f"{query_pkg} ({osv_eco}) has no known advisories in OSV.dev. "
                         "(Note: no registry existence check performed — only advisory coverage.)",
                     )
-        elif eco_norm == "npm":
-            encoded_pkg = urllib.parse.quote(query_pkg, safe="@")
-            try:
-                npm_response = http_client.get(f"{_NPM_BASE}/{encoded_pkg}/latest")
-                if npm_response.status_code == 404 and query_pkg.startswith("@"):
-                    # Some scoped packages or custom npm mirrors only serve root packument (`dist-tags.latest`)
-                    root_resp = http_client.get(f"{_NPM_BASE}/{encoded_pkg}")
-                    if root_resp.status_code == 200:
-                        npm_response = root_resp
-            except httpx.HTTPError as exc:
-                return _enrich_package_result(
-                    VerificationResult(
-                        outcome=VerificationOutcome.CHECK_UNAVAILABLE,
-                        detail=f"Could not reach npm registry to check {query_pkg}: {exc}. "
-                        "Not a verdict — retry, or check network/proxy configuration.",
-                    ),
-                    query_pkg,
-                    eco_norm,
-                )
-            if npm_response.status_code == 404:
-                result = VerificationResult(
-                    outcome=VerificationOutcome.PACKAGE_NOT_FOUND,
-                    detail=f"{query_pkg} was not found on npm registry.",
-                )
-            else:
-                try:
-                    npm_response.raise_for_status()
-                    npm_json = npm_response.json()
-                    latest_version = npm_json.get("version") or npm_json.get("dist-tags", {}).get("latest")
-                    latest_ver = latest_version
-                    osv_pkg_payload: dict[str, Any] = {
-                        "package": {"name": query_pkg, "ecosystem": _OSV_ECOSYSTEM_NAMES["npm"]}
-                    }
-                    if latest_version:
-                        osv_pkg_payload["version"] = latest_version
-                    osv_response = http_client.post(_OSV_URL, json=osv_pkg_payload)
-                    osv_response.raise_for_status()
-                except httpx.HTTPError as exc:
-                    return _enrich_package_result(
-                        VerificationResult(
-                            outcome=VerificationOutcome.CHECK_UNAVAILABLE,
-                            detail=(
-                                f"{query_pkg} exists on npm, but the advisory check against OSV.dev failed: {exc}. "
-                                "Not a verdict either way — this is a transport/API failure, "
-                                "not a confirmed-clean result."
-                            ),
-                        ),
-                        query_pkg,
-                        eco_norm,
-                        latest_ver,
-                    )
-                vulns = osv_response.json().get("vulns", [])
-                ver_display = f"@{latest_version}" if latest_version else ""
-                if vulns:
-                    ids = ", ".join(v.get("id", "?") for v in vulns[:5])
-                    more = f" (+{len(vulns) - 5} more)" if len(vulns) > 5 else ""
-                    plural = "advisory" if len(vulns) == 1 else "advisories"
-                    result = VerificationResult(
-                        outcome=VerificationOutcome.ADVISORY_FLAGGED,
-                        detail=f"{query_pkg}{ver_display} has {len(vulns)} known {plural}: {ids}{more}",
-                    )
-                else:
-                    latest_note = f" (latest: {latest_version})" if latest_version else ""
-                    result = VerificationResult(
-                        outcome=VerificationOutcome.OK,
-                        detail=f"{query_pkg} exists on npm{latest_note} with no known advisories.",
-                    )
         else:
-            encoded_pypi_pkg = urllib.parse.quote(query_pkg, safe="")
-            try:
-                pypi_response = http_client.get(f"{_PYPI_BASE}/{encoded_pypi_pkg}/json")
-            except httpx.HTTPError as exc:
-                return _enrich_package_result(
-                    VerificationResult(
-                        outcome=VerificationOutcome.CHECK_UNAVAILABLE,
-                        detail=f"Could not reach PyPI to check {query_pkg}: {exc}. Not a verdict — retry, or check "
-                        "network/proxy configuration (see docs/architecture.md#decision-3 on why this is "
-                        "reported, not treated as OK).",
-                    ),
-                    query_pkg,
-                    eco_norm,
-                )
-            if pypi_response.status_code == 404:
-                result = VerificationResult(
-                    outcome=VerificationOutcome.PACKAGE_NOT_FOUND,
-                    detail=f"{query_pkg} was not found on PyPI.",
-                )
-            else:
-                try:
-                    pypi_response.raise_for_status()
-                    latest_version = pypi_response.json().get("info", {}).get("version")
-                    latest_ver = latest_version
-
-                    osv_pypi_payload: dict[str, Any] = {
-                        "package": {"name": query_pkg, "ecosystem": _OSV_ECOSYSTEM_NAMES["pypi"]}
-                    }
-                    if latest_version:
-                        osv_pypi_payload["version"] = latest_version
-                    osv_response = http_client.post(_OSV_URL, json=osv_pypi_payload)
-                    osv_response.raise_for_status()
-                except httpx.HTTPError as exc:
-                    return _enrich_package_result(
-                        VerificationResult(
-                            outcome=VerificationOutcome.CHECK_UNAVAILABLE,
-                            detail=(
-                                f"{query_pkg} exists on PyPI, but the advisory check against OSV.dev failed: {exc}. "
-                                "Not a verdict either way — this is a transport/API failure, "
-                                "not a confirmed-clean result."
-                            ),
-                        ),
-                        query_pkg,
-                        eco_norm,
-                        latest_ver,
-                    )
-                vulns = osv_response.json().get("vulns", [])
-                ver_display = f"=={latest_version}" if latest_version else ""
-                if vulns:
-                    ids = ", ".join(v.get("id", "?") for v in vulns[:5])
-                    more = f" (+{len(vulns) - 5} more)" if len(vulns) > 5 else ""
-                    plural = "advisory" if len(vulns) == 1 else "advisories"
-                    result = VerificationResult(
-                        outcome=VerificationOutcome.ADVISORY_FLAGGED,
-                        detail=f"{query_pkg}{ver_display} has {len(vulns)} known {plural}: {ids}{more}",
-                    )
-                else:
-                    latest_note = f" (latest: {latest_version})" if latest_version else ""
-                    result = VerificationResult(
-                        outcome=VerificationOutcome.OK,
-                        detail=f"{query_pkg} exists on PyPI{latest_note} with no known advisories.",
-                    )
+            result, latest_ver = _check_registry_and_osv(http_client, query_pkg, eco_norm, explicit_ver)
 
         result = _enrich_package_result(result, query_pkg, eco_norm, latest_ver)
 

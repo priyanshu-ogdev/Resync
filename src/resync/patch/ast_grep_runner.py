@@ -95,6 +95,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -135,6 +136,38 @@ _LANGUAGE_NAMES = {
 
 def _ast_grep_language_name(language: str) -> str:
     return _LANGUAGE_NAMES.get(language.lower(), language.capitalize())
+
+
+_EXT_TO_LANG_ECO: dict[str, tuple[str, str]] = {
+    ".py": ("python", "pypi"),
+    ".pyw": ("python", "pypi"),
+    ".rs": ("rust", "crates"),
+    ".ts": ("typescript", "npm"),
+    ".mts": ("typescript", "npm"),
+    ".cts": ("typescript", "npm"),
+    ".tsx": ("tsx", "npm"),
+    ".js": ("javascript", "npm"),
+    ".mjs": ("javascript", "npm"),
+    ".cjs": ("javascript", "npm"),
+    ".jsx": ("tsx", "npm"),
+    ".go": ("go", "go"),
+    ".java": ("java", "maven"),
+    ".kt": ("kotlin", "maven"),
+    ".kts": ("kotlin", "maven"),
+    ".c": ("c", "conan"),
+    ".h": ("c", "conan"),
+    ".cpp": ("cpp", "conan"),
+    ".cc": ("cpp", "conan"),
+    ".cxx": ("cpp", "conan"),
+    ".hpp": ("cpp", "conan"),
+    ".hh": ("cpp", "conan"),
+    ".hxx": ("cpp", "conan"),
+}
+
+
+def language_and_ecosystem_for_file(path: Path) -> tuple[str, str] | None:
+    """Return `(ast_grep_language, ecosystem)` for a supported source file path, or None."""
+    return _EXT_TO_LANG_ECO.get(path.suffix.lower())
 
 
 def _find_binary(name: str) -> str:
@@ -200,13 +233,14 @@ def _keyword_argument_rule_yaml(parameter: str, new_parameter: str, language: st
             "fix": f"{new_parameter}=$VAL",
         }
     elif lang_lower in ("typescript", "javascript", "tsx", "ts", "js"):
+        # TS/JS object literal keys parse as `property_identifier`, so match via key regex
         rule = {
             "id": f"resync-rename-{parameter}",
             "language": lang_name,
             "rule": {
                 "kind": "pair",
                 "all": [
-                    {"has": {"field": "key", "pattern": parameter}},
+                    {"has": {"field": "key", "regex": f"^{re.escape(parameter)}$"}},
                     {"has": {"field": "value", "pattern": "$VAL"}},
                 ],
             },
@@ -380,7 +414,13 @@ def _package_is_imported(target_path: Path, package: str, language: str) -> bool
     if lang_lower in ("python", "py"):
         queries = [f"import {pkg_token}", f"from {pkg_token} import $$$X"]
     elif lang_lower in ("typescript", "javascript", "tsx", "ts", "js"):
-        queries = [f'import $$$X from "{pkg_token}"', f"import $$$X from '{pkg_token}'", f'require("{pkg_token}")']
+        queries = [
+            f'import $$$X from "{pkg_token}"',
+            f"import $$$X from '{pkg_token}'",
+            f'import {{ $$$X }} from "{pkg_token}"',
+            f"import {{ $$$X }} from '{pkg_token}'",
+            f'require("{pkg_token}")',
+        ]
     elif lang_lower in ("rust", "rs"):
         queries = [f"use {pkg_token}::$$$X", f"extern crate {pkg_token}"]
     elif lang_lower in ("go", "golang"):

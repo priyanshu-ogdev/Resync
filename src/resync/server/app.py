@@ -86,12 +86,18 @@ def build_server(repo_root: Path | None = None, *, include_dashboard: bool = Tru
         name="verify_package",
         description=(
             "Check whether a package is safe to add as a new dependency: confirms it exists on the "
-            "registry and has no known security advisories, honoring resync.toml pins/exceptions first. "
-            "Pass optional repo_root when running a global server across multiple projects."
+            "registry (PyPI, npm, crates.io) and has no known security advisories for the target version "
+            "(or latest if omitted), honoring resync.toml pins/exceptions first. Pass optional repo_root "
+            "when running a global server across multiple projects."
         ),
     )
-    def _verify_package(package: str, ecosystem: str = "pypi", repo_root: str | None = None) -> VerificationResult:
-        return verify_package(package, ecosystem, _effective_repo_root(repo_root, resolved_root))
+    def _verify_package(
+        package: str,
+        ecosystem: str = "pypi",
+        version: str | None = None,
+        repo_root: str | None = None,
+    ) -> VerificationResult:
+        return verify_package(package, ecosystem, _effective_repo_root(repo_root, resolved_root), version=version)
 
     @server.tool(
         name="check_symbol_exists",

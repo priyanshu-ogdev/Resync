@@ -91,7 +91,7 @@ def test_osv_supported_ecosystem_clean_returns_ok(tmp_path: Path) -> None:
         assert "api.osv.dev" in str(request.url)
         return httpx.Response(200, json={"vulns": []})
 
-    result = verify_package("serde", "crates", tmp_path, client=_client(handler))
+    result = verify_package("com.google.guava:guava", "maven", tmp_path, client=_client(handler))
     assert result.outcome == VerificationOutcome.OK
     assert "no known advisories in OSV.dev" in result.detail
 
@@ -99,9 +99,49 @@ def test_osv_supported_ecosystem_clean_returns_ok(tmp_path: Path) -> None:
 def test_osv_supported_ecosystem_flagged_returns_advisory(tmp_path: Path) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         assert "api.osv.dev" in str(request.url)
+        return httpx.Response(200, json={"vulns": [{"id": "GHSA-jfh8-c2jp-5v3q"}]})
+
+    result = verify_package("org.apache.logging.log4j:log4j-core", "maven", tmp_path, client=_client(handler))
+    assert result.outcome == VerificationOutcome.ADVISORY_FLAGGED
+    assert "GHSA-jfh8-c2jp-5v3q" in result.detail
+
+
+def test_crates_package_clean_returns_ok_and_checks_locked_version(tmp_path: Path) -> None:
+    seen_payloads: list[dict[str, object]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "crates.io/api/v1/crates/serde" in str(request.url):
+            return httpx.Response(200, json={"crate": {"max_stable_version": "1.0.219", "newest_version": "1.0.219"}})
+        assert "api.osv.dev" in str(request.url)
+        import json as _json
+
+        seen_payloads.append(_json.loads(request.content.decode("utf-8")))
+        return httpx.Response(200, json={"vulns": []})
+
+    result = verify_package("serde", "crates", tmp_path, version="1.0.210", client=_client(handler))
+    assert result.outcome == VerificationOutcome.OK
+    assert "crates.io" in result.detail
+    assert "1.0.210" in result.detail
+    assert seen_payloads[0]["version"] == "1.0.210"
+
+
+def test_crates_package_not_found_blocks_slopsquatting(tmp_path: Path) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert "crates.io" in str(request.url)
+        return httpx.Response(404)
+
+    result = verify_package("nonexistent-rust-crate-xyz", "crates", tmp_path, client=_client(handler))
+    assert result.outcome == VerificationOutcome.PACKAGE_NOT_FOUND
+    assert "crates.io" in result.detail
+
+
+def test_crates_package_flagged_with_advisory(tmp_path: Path) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "crates.io/api/v1/crates/smallvec" in str(request.url):
+            return httpx.Response(200, json={"crate": {"max_stable_version": "1.13.2"}})
         return httpx.Response(200, json={"vulns": [{"id": "RUSTSEC-2020-0071"}]})
 
-    result = verify_package("smallvec", "crates", tmp_path, client=_client(handler))
+    result = verify_package("smallvec", "crates", tmp_path, version="1.4.0", client=_client(handler))
     assert result.outcome == VerificationOutcome.ADVISORY_FLAGGED
     assert "RUSTSEC-2020-0071" in result.detail
 

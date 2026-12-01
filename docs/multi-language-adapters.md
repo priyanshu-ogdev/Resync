@@ -87,11 +87,11 @@ capture_deprecation_signals(test_run_output) -> list[DeprecationWarning]
 
 ## Built-in adapters (7, capability matrix)
 
-| Language | Ecosystem | Manifests & OSV Dep Check | `resolve()` | `extract_api_diff()` | CLI Symbol Scan & `sync` | `structural_patch` (`ast-grep`) | `capture_deprecation_signals` |
+| Language | Ecosystem | Manifests, Lockfiles & OSV Dep Check | `resolve()` | `extract_api_diff()` | CLI AST Scan vs `sync`/Dashboard | `structural_patch` (`ast-grep`) | `capture_deprecation_signals` |
 |---|---|---|---|---|---|---|---|
-| **Python** | `pypi` | **Built** (`pyproject.toml`, `requirements*`, `setup.py/cfg`) | **Built** (`uv pip compile`) | **Built** (`griffe` AST diff) | **Built** (`scan.py` + `sync`) | **Built** (`ast-grep --lang python`) | Stub (`[]`) |
-| **Rust** | `crates` | **Built** (`Cargo.toml`) | Pass-through stub | Raises `NotImplementedError` | Not yet wired in `scan.py`/`sync` (`::` supported in MCP `check_symbol_exists`) | Wrapper (`ast-grep --lang rust`) | Stub (`[]`) |
-| **TypeScript / JS** | `npm` | **Built** (`package.json`) | Pass-through stub | Raises `NotImplementedError` | Not yet wired in `scan.py`/`sync` | Wrapper (`ast-grep --lang ts/tsx/js`) | Stub (`[]`) |
+| **Python** | `pypi` | **Built** (`pyproject.toml`, `uv.lock`, `requirements*`, `setup.py/cfg`) | **Built** (`uv pip compile`) | **Built** (`griffe` AST diff) | **Built** (`scan.py` AST + `sync`/Dashboard) | **Built** (`ast-grep --lang python`) | Stub (`[]`) |
+| **Rust** | `crates` | **Built** (`Cargo.toml`, `Cargo.lock` version-scoped OSV + `crates.io` existence, path-crate skip) | Pass-through stub | Raises `NotImplementedError` | `sync`/Dashboard mechanical AST (`scan.py` `.py` only; `::` MCP checks work once seeded) | **Built** (`ast-grep --lang rust`) | Stub (`[]`) |
+| **TypeScript / JS** | `npm` | **Built** (`package.json`, `package-lock.json` version-scoped OSV + `npmjs.org` existence) | Pass-through stub | Raises `NotImplementedError` | `sync`/Dashboard mechanical AST (`scan.py` `.py` only) | **Built** (`ast-grep --lang ts/tsx/js`) | Stub (`[]`) |
 | **Go** | `go` | **Built** (`go.mod`) | Pass-through stub | Raises `NotImplementedError` | Not yet wired in `scan.py`/`sync` | Wrapper (`ast-grep --lang go`) | Regex parser (not yet called by CLI) |
 | **Kotlin / JVM** | `maven` | **Built** (`build.gradle*`, `libs.versions.toml`, `pom.xml`) | Pass-through stub | Raises `NotImplementedError` | Not yet wired in `scan.py`/`sync` | Wrapper (`ast-grep --lang kotlin`) | Regex parser (not yet called by CLI) |
 | **Java** | `maven` | **Built** (`pom.xml`) | Pass-through stub | Raises `NotImplementedError` | Not yet wired in `scan.py`/`sync` | Wrapper (`ast-grep --lang java`) | Regex parser (not yet called by CLI) |

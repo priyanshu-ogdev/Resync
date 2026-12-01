@@ -57,21 +57,30 @@ def _collect_dashboard_findings(
     config: ResyncConfig,
     records: list[KnowledgeRecord],
 ) -> tuple[int, list[dict[str, Any]]]:
-    """Scan Python files once to produce `(files_scanned, pending_decisions)` cleanly."""
-    from resync.cli.scan import discover_python_files, extract_fully_qualified_symbols
+    """Scan active adapter source files once to produce `(files_scanned, pending_decisions)` cleanly."""
+    from resync.cli.scan import discover_adapter_source_files, extract_fully_qualified_symbols
     from resync.patch import ast_grep_runner
 
-    py_files = discover_python_files(repo_root)
+    code_files = discover_adapter_source_files(repo_root)
     decisions: list[dict[str, Any]] = []
     symbol_cache: dict[Path, set[str]] = {}
+    lang_cache: dict[Path, tuple[str, str]] = {}
 
-    for pf in py_files:
-        symbol_cache[pf] = extract_fully_qualified_symbols(pf)
+    for pf in code_files:
+        info = ast_grep_runner.language_and_ecosystem_for_file(pf)
+        if info is not None:
+            lang_cache[pf] = info
+            if info[0] == "python":
+                symbol_cache[pf] = extract_fully_qualified_symbols(pf)
 
     for r in records:
         strategy = classify(r, config.confidence.auto_apply_above)
         target_name = r.old_symbol or r.package
-        for pf in py_files:
+        for pf in code_files:
+            info = lang_cache.get(pf)
+            if info is None or info[1] != r.ecosystem:
+                continue
+            file_lang = info[0]
             rel_posix = pf.relative_to(repo_root).as_posix()
             if _record_is_skipped_by_policy(r, rel_posix, config):
                 continue
@@ -83,7 +92,7 @@ def _collect_dashboard_findings(
 
             if r.rule_type in (RuleType.RENAME, RuleType.REORDER):
                 try:
-                    matches = ast_grep_runner.preview(r, pf)
+                    matches = ast_grep_runner.preview(r, pf, language=file_lang)
                 except Exception:
                     matches = []
                 if not matches:
@@ -221,7 +230,7 @@ def _collect_dashboard_findings(
                 }
             )
 
-    return len(py_files), decisions
+    return len(code_files), decisions
 
 
 def _open_records(repo_root: Path) -> list[KnowledgeRecord]:
@@ -339,9 +348,11 @@ def apply_dashboard_decision(repo_root: Path, payload: dict[str, Any]) -> dict[s
                 ),
             }
 
+        lang_info = ast_grep_runner.language_and_ecosystem_for_file(target_file)
+        file_lang = lang_info[0] if lang_info else "python"
         applied_count = 0
         for r in mechanical_records:
-            res = ast_grep_runner.apply(r, target_file, repo_root=repo_root)
+            res = ast_grep_runner.apply(r, target_file, language=file_lang, repo_root=repo_root)
             applied_count += len(res)
         return {
             "success": True,

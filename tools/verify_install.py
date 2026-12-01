@@ -95,7 +95,9 @@ def main() -> int:
     home = Path.home()
     configs = {
         "Google Antigravity (Global)": home / ".gemini" / "config" / "mcp_config.json",
+        "Google Antigravity (Global Skill)": home / ".gemini" / "config" / "skills" / "resync" / "SKILL.md",
         "Google Antigravity (Workspace)": Path(".agents") / "mcp_config.json",
+        "Google Antigravity (Workspace Skill)": Path(".agents") / "skills" / "resync" / "SKILL.md",
         "Claude Code (Project)": Path(".mcp.json"),
         "Claude Code (User)": home / ".claude.json",
         "Claude Desktop": home / "AppData" / "Roaming" / "Claude" / "claude_desktop_config.json"

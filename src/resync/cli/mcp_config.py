@@ -664,7 +664,33 @@ def write_target_config(target: AgentConfigTarget, *, name: str = "resync") -> P
 
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+
+    if target.agent_id in ("antigravity-global", "antigravity-workspace"):
+        sync_antigravity_skill(path.parent)
+
     return path
+
+
+def _load_packaged_skill_text() -> str:
+    """Read the canonical Antigravity SKILL.md packaged inside resync.resources (with repo fallback)."""
+    from importlib import resources as importlib_resources
+
+    try:
+        res_file = importlib_resources.files("resync.resources").joinpath("SKILL.md")
+        return res_file.read_text(encoding="utf-8")
+    except Exception:
+        fallback = Path(__file__).resolve().parents[3] / "skills" / "resync" / "SKILL.md"
+        return fallback.read_text(encoding="utf-8")
+
+
+def sync_antigravity_skill(config_root: Path) -> Path:
+    """Write or refresh `skills/resync/SKILL.md` inside an Antigravity customization root
+    (`~/.gemini/config` globally or `<repo>/.agents` per-workspace) so behavioral guidance stays synced
+    with the MCP server tools across all projects."""
+    dest = config_root / "skills" / "resync" / "SKILL.md"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(_load_packaged_skill_text(), encoding="utf-8")
+    return dest
 
 
 def ensure_gitignore_unignores(repo_root: Path, targets: list[AgentConfigTarget]) -> list[str]:
@@ -714,6 +740,10 @@ def ensure_gitignore_unignores(repo_root: Path, targets: list[AgentConfigTarget]
         unignore_rule = f"!{rel_path.as_posix()}"
         if is_parent_ignored and unignore_rule not in stripped_lines and unignore_rule not in added_unignores:
             added_unignores.append(unignore_rule)
+        if target.agent_id == "antigravity-workspace" and is_parent_ignored:
+            skill_unignore = "!.agents/skills/resync/SKILL.md"
+            if skill_unignore not in stripped_lines and skill_unignore not in added_unignores:
+                added_unignores.append(skill_unignore)
 
     if added_unignores or rewritten_dir_rules:
         new_content = "\n".join(raw_lines)

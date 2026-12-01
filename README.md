@@ -4,7 +4,7 @@
 
 **An AI-native compatibility engine for dependencies, APIs, and the agents that write your code.**
 
-[![Tests](https://img.shields.io/badge/tests-409%20passed-brightgreen.svg)](tests/)
+[![Tests](https://img.shields.io/badge/tests-417%20passed-brightgreen.svg)](tests/)
 [![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-blue.svg)](pyproject.toml)
 [![MCP](https://img.shields.io/badge/MCP-2.0%2B%20Stateless%20Core-blueviolet.svg)](docs/architecture.md#decision-1)
 [![Zero-Torch](https://img.shields.io/badge/core-zero--torch%20%7C%20fastembed-orange.svg)](docs/tech-stack.md)
@@ -46,17 +46,17 @@ Resync bridges both problems with an offline-first, dual-speed compatibility eng
 │                         Stateless Core (Spec 2026-07-28)                               │
 ├────────────────────────────────────────────────────────────────────────────────────────┤
 │  ⚡ Speed 1: Real-Time MCP Prevention Gate (~0.7–16ms warm / ~1.4s cold HTTP/ONNX)     │
-│     • verify_package: Pin check → PyPI/npm existence → OSV.dev advisories              │
+│     • verify_package: Pin check → PyPI/npm/crates.io existence → versioned OSV check   │
 │     • check_symbol_exists: Pin check → Router (. or ::) → LanceDB → PEP 440 filter     │
 │     • verify_patch_equivalence: Agent-drafted Python AST validation (non-speculative)  │
 │     • explain_change: Symbol/package lookup OR LanceDB hybrid natural-language query   │
 │     • get_compatibility_report: Consolidated multi-dependency compatibility report     │
 ├────────────────────────────────────────────────────────────────────────────────────────┤
-│  🔄 Speed 2: Scheduled Correction Engine & Review Dashboard                            │
-│     • resync check: Multi-ecosystem OSV dep scan + Python AST call-site scan           │
-│     • resync sync: Mechanical (Python ast-grep) or Semantic (external llama-server)    │
+│  🔄 Speed 2: Standalone Built-In Engine (Zero MCP / Zero LLM Required)                 │
+│     • resync check: Lockfile-scoped OSV scan (uv/Cargo/npm) + Python AST symbol scan   │
+│     • resync sync: Mechanical ast-grep sweeps (.py/.rs/.ts/.js) or local llama-server  │
 │     • resync explain: Deep-dive into symbol/package/free-text compatibility checks     │
-│     • Web Dashboard: Starlette UI (/dashboard) with side-by-side Python AST previews   │
+│     • Web Dashboard: Starlette UI (/dashboard) with polyglot AST diffs & pins          │
 │     • resync resolve: uv compilation + PEP 740 Sigstore / SLSA provenance gate         │
 └───────────────────┬────────────────────────────────────────────────┬───────────────────┘
                     │                                                │
@@ -262,39 +262,56 @@ resync serve --transport http --port 8787
 
 #### 5 Real-Time MCP Tools
 All five MCP tools accept an optional `repo_root` argument (so a global host config in `~/.gemini/config/mcp_config.json`, Windsurf, or Claude Desktop can target specific project workspaces cleanly):
-1. `verify_package`: Validates that a package exists on PyPI/npm (with native scoped fallback) or advisory coverage on crates/maven/go/etc., checks OSV.dev, and emits ecosystem-accurate install commands (`uv add`, `npm install`, `cargo add`, `go get`).
+1. `verify_package`: Validates that a package exists on PyPI, npm (including scoped fallback), or `crates.io` (plus OSV advisory coverage across maven/go/conan/rubygems/nuget/etc.), scopes OSV.dev checks to an optional target/locked `version`, and emits ecosystem-accurate install commands (`uv add`, `npm install`, `cargo add`, `go get`).
 2. `check_symbol_exists`: Verifies whether an imported function, class, method, or namespaced path (`module.Class.method` or `crate::module::symbol`) has been deprecated or removed in the pinned release — failing closed as `check_unavailable` when the knowledge store is unseeded.
 3. `verify_patch_equivalence`: Evaluates an agent's drafted Python rewrite against known AST transformation rules (supporting call sites, import aliases, and multi-parameter checks) before committing edits.
 4. `explain_change`: Supplies structured migration paths, inferred lockfile/manifest versions, optional `ecosystem` override, decomposed trust signals, and **LanceDB hybrid search for natural-language questions**.
 5. `get_compatibility_report`: Evaluates mixed dependencies and symbols across the repository in a single batch report.
 
-#### Auto-Configuring AI Editors
-Automatically register Resync with all installed AI editors (and unignore team-shared config files inside `.vscode/*` / `.cursor/*` cleanly in `.gitignore`):
+#### Auto-Configuring AI Editors & Google Antigravity Sync
+Automatically register Resync with all installed AI editors (and unignore team-shared config files inside `.vscode/*`, `.cursor/*`, and `.agents/*` cleanly in `.gitignore`):
 ```bash
 resync mcp-config-auto --all
 ```
-Supported editors: **Google Antigravity** (global `~/.gemini/config/mcp_config.json`, workspace `.agents/mcp_config.json`, and workspace skill `.agents/skills/resync/SKILL.md`), **Claude Code**, **Cursor**, **VS Code / Copilot**, **Zed**, **Windsurf**, **Claude Desktop**, and **OpenCode**.
-> **Note for Antigravity / Electron Hosts**: On Windows, `installer/resync.exe` installs a native `.exe` trampoline to `%USERPROFILE%\.local\bin\resync.exe` so GUI hosts spawn `resync` directly without shell wrappers. After upgrading a local checkout, refresh/restart the MCP server in Antigravity's *Manage MCP Servers* UI to pick up new tool schemas.
+Supported editors: **Google Antigravity** (two-layer sync: global `~/.gemini/config/mcp_config.json` + `~/.gemini/config/skills/resync/SKILL.md`, and workspace `.agents/mcp_config.json` + `.agents/skills/resync/SKILL.md`), **Claude Code**, **Cursor**, **VS Code / Copilot**, **Zed**, **Windsurf**, **Claude Desktop**, and **OpenCode**.
+
+**How Antigravity Synchronization Affects Agentic Work:**
+- Running Antigravity in any project (even an external repo like a Rust/TypeScript workspace without `resync init`) exposes all 5 MCP tools scoped to that workspace's `cwd` (plus explicit `repo_root` overrides) along with the synced `SKILL.md` workflow guidance—immediately guarding `verify_package` additions against slopsquatting and OSV CVEs, failing closed (`check_unavailable`) on unseeded symbol stores rather than guessing, and enforcing shared `resync.toml` `[[pin]]` / `[[exception]]` policies across both Antigravity agents and offline CLI commands.
+> **Note for Antigravity / Electron Hosts**: On Windows, `installer/resync.exe` installs a native `.exe` trampoline to `%USERPROFILE%\.local\bin\resync.exe` so GUI hosts spawn `resync` directly without shell wrappers. After upgrading a local checkout, refresh/restart the MCP server in Antigravity's *Manage MCP Servers* UI to pick up updated tool schemas.
 
 ---
 
 ### Step 6: Risk-Tiered Modernization & Patching (`resync sync` & `resync run`)
 
-Execute repository-wide migrations with strict tier separation:
+Execute repository-wide migrations with strict tier separation (works **100% standalone via CLI/Python APIs** without MCP or LLMs for the mechanical tier):
 
 ```bash
-# Preview mechanical Python AST fixes (dry-run):
+# Preview mechanical AST fixes across active adapter files (.py, .rs, .ts, .js):
 resync sync --tier mechanical
 
-# Apply mechanical Python AST fixes directly to disk:
+# Apply mechanical AST fixes directly to disk:
 resync sync --tier mechanical --apply
 
-# Run unified full workflow (multi-ecosystem dep scan + Python AST scan + mechanical sync):
+# Run unified full workflow (lockfile-aware dep scan + Python AST scan + mechanical sync):
 resync run --apply --explain
 ```
 
-- **Tier 1 (Mechanical):** Python renames and argument reordering are applied directly via `ast-grep` rules with zero LLM calls (rules meeting `resync.toml`'s confidence threshold). An external `AppliedFix` ledger in `resync.toml` guarantees that argument swaps are strictly idempotent.
+- **Tier 1 (Mechanical):** `RENAME` and `REORDER` rules matching `resync.toml`'s confidence threshold are applied directly via native `ast-grep` rules with zero LLM calls (matching source files by ecosystem across `.py`, `.rs`, `.ts`, `.tsx`, `.js`, and `.jsx`). An external `AppliedFix` ledger in `resync.toml` guarantees that argument swaps are strictly idempotent.
 - **Tier 2–4 (Semantic / Experimental):** Complex migrations (`--tier semantic --model <gguf>`) synthesize patches via an external local `llama-server` (`Qwen2.5-Coder` GGUF) and pass through `LlamaServerCritic` + wide-diff guards. Standalone verification modules (`verification/differential.py`, Linux/macOS `sandbox-runtime` / Docker+gVisor wrappers) are tested in isolation and not yet wired into live MCP calls.
+
+---
+
+### Built-In Non-MCP Utilities & Python APIs (No AI Client Required)
+
+Every core Resync diagnostic, knowledge lookup, and deterministic patch engine works offline/standalone without configuring any MCP client:
+
+| Subsystem | Standalone CLI / Built-In Python API | What It Performs Without MCP |
+|:---|:---|:---|
+| **Adapters & Lockfiles** | `resync check`, `resync.adapters.registry.get_adapters()`, `scan.discover_dependencies()` | Parses manifests (`pyproject.toml`, `Cargo.toml`, `package.json`, `go.mod`, `pom.xml`, `build.gradle*`, `conanfile.txt`) and resolves concrete versions from `uv.lock`, `requirements*.txt`, `Cargo.lock`, and `package-lock.json` for version-scoped OSV.dev advisory filtering (skipping local Cargo `{ path = ... }` crates). |
+| **Knowledge Store & Graph** | `resync seed`, `resync ingest`, `resync explain`, `knowledge.store`, `knowledge.query.find_knowledge()`, `knowledge.graph_store` | Generates 768-dim ONNX CPU embeddings via FastEmbed, stores/searches structured `KnowledgeRecord` entries in LanceDB (`exact` + hybrid RRF), and maintains Kùzu Cypher `File/IMPORTS` graphs. |
+| **AST Patch Engine** | `resync sync --tier mechanical`, `ast_grep_runner.preview()` / `apply()`, `adapter.structural_patch()` | Executes deterministic `ast-grep` YAML/pattern rules across Python, Rust, TypeScript, Go, Java, Kotlin, and C/C++ files with unified diff output and `AppliedFix` idempotency. |
+| **Governance & UI** | `resync pin` / `unpin` / `exception`, `resync dashboard` (`GET /dashboard`, `POST /api/dashboard/decisions/apply`) | Manages version caps and time-bound exceptions in `resync.toml`, displays multi-language AST diffs and trust breakdowns in the browser, and applies fixes or policies in one click. |
+| **Resolve & Provenance** | `resync resolve`, `verification.provenance.check_provenance()`, `verification.differential` | Compiles dependencies via `uv pip compile`, checks PEP 740 Sigstore/Rekor wheel provenance, and verifies call signatures/deprecation windows via Hypothesis. |
 
 ---
 
@@ -369,11 +386,11 @@ Resync exposes a unified, scriptable CLI built with Typer and Rich:
 
 Resync discovers 7 built-in language adapters via dynamic entry-points (`resync.adapters`). **Manifest discovery and OSV.dev advisory scans operate across all 7 ecosystems**, while deep API diffing (`griffe`), `uv` lock resolution, PEP 740 provenance, and CLI AST symbol scanning currently target **Python**:
 
-| Language | Ecosystem | Manifests & OSV Dep Scan | Resolver / API Diff / CLI AST Scan | `ast-grep` Wrapper |
+| Language | Ecosystem | Manifests, Lockfiles & OSV Dep Scan | Resolver / API Diff / CLI AST Scan | `ast-grep` (`sync`/Dashboard) |
 |:---|:---|:---|:---|:---|
-| **Python** | PyPI | **Built** (`pyproject.toml`, `requirements*`, `setup.py/cfg`) | **Built** (`uv` / `griffe` / `scan.py`) | **Built** (`--lang python`) |
-| **Rust** | crates.io | **Built** (`Cargo.toml`) | Stub / `NotImplementedError` (`::` MCP lookups supported) | Wrapper (`--lang rust`) |
-| **TypeScript / JS** | npm | **Built** (`package.json`) | Stub / `NotImplementedError` | Wrapper (`--lang ts/tsx/js`) |
+| **Python** | PyPI | **Built** (`pyproject.toml`, `uv.lock`, `requirements*`, `setup.py/cfg`) | **Built** (`uv` / `griffe` / `scan.py`) | **Built** (`--lang python`) |
+| **Rust** | crates.io | **Built** (`Cargo.toml`, `Cargo.lock` OSV + `crates.io` check, path-crate skip) | Stub / `NotImplementedError` (`::` MCP lookups supported) | **Built** (`--lang rust`) |
+| **TypeScript / JS** | npm | **Built** (`package.json`, `package-lock.json` OSV + npm check) | Stub / `NotImplementedError` | **Built** (`--lang ts/tsx/js`) |
 | **Go** | Go Modules | **Built** (`go.mod`) | Stub / `NotImplementedError` | Wrapper (`--lang go`) |
 | **Kotlin** | Maven / Gradle | **Built** (`build.gradle*`, `libs.versions.toml`, `pom.xml`) | Stub / `NotImplementedError` | Wrapper (`--lang kotlin`) |
 | **Java** | Maven / Gradle | **Built** (`pom.xml`) | Stub / `NotImplementedError` | Wrapper (`--lang java`) |
@@ -401,10 +418,10 @@ uv run mypy src/
 uv run python tools/verify_install.py
 ```
 
-- **409 Automated Tests** (296 unit tests including Hypothesis property checks, 113 integration tests including live network `pip`/`griffe`/PyPI/Sigstore/resolver tests).
+- **417 Automated Tests** (304 unit tests including Hypothesis property checks, 113 integration tests including live network `pip`/`griffe`/PyPI/Sigstore/resolver tests).
 - Real subprocess tests exercising `ast-grep`, `uv`, `griffe`, and live MCP client handshakes (`stdio` & Streamable HTTP).
 - Real embedded databases (`LanceDB` vector index and `Kùzu` Cypher graph) verified in integration tests.
-- Real-world validation logs documented honestly in [`docs/verification-report.md`](docs/verification-report.md).
+- **Real-World Empirical Validation** across `goprivate` (Android Kotlin/Java/NDK), `HacktT` (Python/TS/Rust monorepo), and `CognitAI` (Rust Cargo workspace + TypeScript extension), plus live Antigravity synchronization logs in [`docs/verification-report.md`](docs/verification-report.md).
 
 ---
 

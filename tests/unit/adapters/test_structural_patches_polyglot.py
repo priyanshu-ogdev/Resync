@@ -220,3 +220,28 @@ def test_cpp_structural_patch(tmp_path: Path) -> None:
     assert sample.read_text(encoding="utf-8") == content
     assert diff.has_changes is True
     assert "new_api_func()" in diff.new_text
+
+
+def test_typescript_parameter_rename_structural_patch(tmp_path: Path) -> None:
+    sample = tmp_path / "ext.ts"
+    content = 'import { oldFn } from "demo-pkg";\noldFn({ useAuthToken: "abc" });\n'
+    sample.write_text(content, encoding="utf-8")
+
+    record = KnowledgeRecord(
+        package="demo-pkg",
+        ecosystem="npm",
+        old_symbol="demo-pkg.oldFn",
+        new_symbol="demo-pkg.oldFn",
+        parameter="useAuthToken",
+        new_parameter="token",
+        from_version="1.0.0",
+        to_version="2.0.0",
+        rule_type=RuleType.RENAME,
+        source=RecordSource.CHANGELOG_EXTRACT,
+        confidence=1.0,
+    )
+
+    diff = TypeScriptAdapter().structural_patch(sample, record)
+    assert diff.has_changes is True
+    assert 'token: "abc"' in diff.new_text
+    assert "useAuthToken" not in diff.new_text

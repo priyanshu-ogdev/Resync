@@ -397,8 +397,23 @@ class TestAdaptiveSchemaInferenceAndTargets:
         assert (tmp_path / ".cursor" / "mcp.json").exists()
         assert (tmp_path / ".vscode" / "mcp.json").exists()
         assert (tmp_path / ".agents" / "mcp_config.json").exists()
+        assert (tmp_path / ".agents" / "skills" / "resync" / "SKILL.md").exists()
         assert (tmp_path / ".zed" / "settings.json").exists()
         assert "!.vscode/mcp.json" in unignores
+
+    def test_antigravity_skill_stays_in_sync_with_packaged_resource(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(Path, "home", lambda: tmp_path)
+        (tmp_path / ".gemini").mkdir()
+        targets = detect_agent_config_targets(tmp_path)
+        global_agy = next(t for t in targets if t.agent_id == "antigravity-global")
+        write_target_config(global_agy)
+
+        installed_skill = tmp_path / ".gemini" / "config" / "skills" / "resync" / "SKILL.md"
+        assert installed_skill.exists()
+        repo_skill = Path(__file__).resolve().parents[2] / "skills" / "resync" / "SKILL.md"
+        assert installed_skill.read_text(encoding="utf-8") == repo_skill.read_text(encoding="utf-8")
 
     def test_write_target_config_refuses_corrupt_json_and_handles_null_servers(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

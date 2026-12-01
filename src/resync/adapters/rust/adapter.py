@@ -65,6 +65,9 @@ class RustAdapter(LanguageAdapter):
             for name, spec in source.items():
                 if name in seen:
                     continue
+                if isinstance(spec, dict) and "path" in spec and "version" not in spec:
+                    # Skip local workspace path crates unless a registry version is declared
+                    continue
                 version = "*"
                 if isinstance(spec, str):
                     version = spec
@@ -98,6 +101,28 @@ class RustAdapter(LanguageAdapter):
 
     def resolve(self, dependencies: list[Dependency], target_profile: str) -> ResolvedLockfile:
         return RustResolvedLockfile(dependencies=dependencies)
+
+    @staticmethod
+    def parse_cargo_lock(repo_path: Path) -> dict[str, list[str]]:
+        """Map crate names declared in Cargo.lock files to resolved concrete version strings."""
+        lock_files = find_manifest_files(repo_path, ["Cargo.lock"], METADATA.exclude_dirs)
+        versions: dict[str, list[str]] = {}
+        for lock_file in lock_files:
+            try:
+                with open(lock_file, "rb") as f:
+                    data = tomllib.load(f)
+            except Exception:
+                continue
+            for pkg in data.get("package", []):
+                if not isinstance(pkg, dict):
+                    continue
+                name = pkg.get("name")
+                ver = pkg.get("version")
+                if isinstance(name, str) and isinstance(ver, str) and name and ver:
+                    bucket = versions.setdefault(name, [])
+                    if ver not in bucket:
+                        bucket.append(ver)
+        return versions
 
     def extract_api_diff(self, package: str, version_old: str, version_new: str) -> list[KnowledgeRecord]:
         raise NotImplementedError("Requires shelling out to cargo-semver-checks")

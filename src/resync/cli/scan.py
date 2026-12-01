@@ -21,7 +21,7 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from resync.adapters.base import find_manifest_files
+from resync.adapters.base import DEFAULT_EXCLUDE_DIRS, find_manifest_files
 from resync.adapters.registry import get_adapters
 from resync.server.tools import (
     VerificationOutcome,
@@ -30,19 +30,7 @@ from resync.server.tools import (
     verify_package,
 )
 
-_EXCLUDED_DIR_NAMES = {
-    ".git",
-    ".venv",
-    "venv",
-    "__pycache__",
-    "node_modules",
-    ".mypy_cache",
-    ".ruff_cache",
-    ".pytest_cache",
-    ".resync",
-    "build",
-    "dist",
-}
+_EXCLUDED_DIR_NAMES = set(DEFAULT_EXCLUDE_DIRS) | {"out", ".next"}
 
 # PEP 508 requirement strings look like "name[extra]>=1.0,<2" or "name @ url" — only the bare distribution
 # name is needed here (verify_package checks existence/advisories for the package itself, not a version
@@ -56,31 +44,88 @@ class DiscoveredDependencies:
     names: list[str]
     ecosystem: str
     items: list[tuple[str, str]] = field(default_factory=list)  # (package_name, ecosystem)
+    locked_versions: dict[tuple[str, str], str] = field(default_factory=dict)
+
+
+def _match_cargo_lock_version(spec: str, candidates: list[str]) -> str | None:
+    if not candidates:
+        return None
+    if len(candidates) == 1:
+        return candidates[0]
+    clean_spec = spec.lstrip("^~=<>v ").split(",", 1)[0].strip()
+    if clean_spec and clean_spec != "*":
+        matching = [c for c in candidates if c == clean_spec or c.startswith(f"{clean_spec}.")]
+        if matching:
+            return matching[-1]
+    return candidates[-1]
+
+
+def _resolve_declared_lock_versions(repo_root: Path) -> tuple[dict[str, str], dict[str, list[str]], dict[str, str]]:
+    """Collect concrete locked versions from uv.lock, Cargo.lock, and package-lock.json cleanly."""
+    from resync.adapters.rust.adapter import RustAdapter
+    from resync.adapters.typescript.adapter import TypeScriptAdapter
+
+    uv_locked: dict[str, str] = {}
+    uv_lock_path = repo_root / "uv.lock"
+    if uv_lock_path.exists():
+        try:
+            with uv_lock_path.open("rb") as fh:
+                lock_data = tomllib.load(fh)
+            for entry in lock_data.get("package", []):
+                if isinstance(entry, dict) and entry.get("name") and entry.get("version"):
+                    uv_locked[_norm_pkg_name(str(entry["name"]))] = str(entry["version"])
+        except Exception:
+            pass
+
+    cargo_locked = RustAdapter.parse_cargo_lock(repo_root)
+    npm_locked = TypeScriptAdapter.parse_package_lock(repo_root)
+    return uv_locked, cargo_locked, npm_locked
 
 
 def discover_dependencies(repo_root: Path) -> DiscoveredDependencies:
-    """Package names and ecosystem from the repository's manifest files (e.g., pyproject.toml, package.json,
-    Cargo.toml). In polyglot repositories, parses all present manifests.
-    The `ecosystem` field carries the primary adapter's ecosystem string ('pypi', 'crates', 'npm'), while
-    `items` carries tuples of (package_name, ecosystem) for precise per-package verification."""
+    """Package names, ecosystems, and lockfile-resolved versions from repository manifests.
+
+    In polyglot repositories, parses all present manifests across detected adapters cleanly and pairs
+    external dependencies with their locked versions (`uv.lock`, `Cargo.lock`, `package-lock.json`)."""
     adapters = get_adapters(repo_root)
     all_names: list[str] = []
     items: list[tuple[str, str]] = []
+    locked_versions: dict[tuple[str, str], str] = {}
     seen: set[tuple[str, str]] = set()
+
+    uv_locked, cargo_locked, npm_locked = _resolve_declared_lock_versions(repo_root)
 
     for adapter in adapters:
         dependencies = adapter.parse_manifest(repo_root)
+        eco = adapter.ecosystem
         for dep in dependencies:
-            if (dep.name, adapter.ecosystem) not in seen:
-                seen.add((dep.name, adapter.ecosystem))
-                items.append((dep.name, adapter.ecosystem))
+            key = (dep.name, eco)
+            if key not in seen:
+                seen.add(key)
+                items.append(key)
                 all_names.append(dep.name)
+            if key not in locked_versions:
+                if eco == "pypi":
+                    ver = uv_locked.get(_norm_pkg_name(dep.name))
+                    if ver is None and dep.version and dep.version.startswith("=="):
+                        ver = dep.version[2:].split(";", 1)[0].strip()
+                    if ver:
+                        locked_versions[key] = ver
+                elif eco == "crates":
+                    ver = _match_cargo_lock_version(dep.version, cargo_locked.get(dep.name, []))
+                    if ver:
+                        locked_versions[key] = ver
+                elif eco == "npm":
+                    ver = npm_locked.get(dep.name)
+                    if ver:
+                        locked_versions[key] = ver
 
     primary_eco = adapters[0].ecosystem if adapters else "pypi"
     return DiscoveredDependencies(
         names=all_names,
         ecosystem=primary_eco,
         items=items,
+        locked_versions=locked_versions,
     )
 
 
@@ -118,6 +163,19 @@ def discover_python_files(repo_root: Path) -> list[Path]:
     """Every `.py` file under `repo_root`, skipping directories no scan should ever touch (VCS metadata,
     virtualenvs, caches, Resync's own `.resync/` state directory)."""
     return discover_code_files(repo_root, extensions=[".py"])
+
+
+def discover_adapter_source_files(repo_root: Path) -> list[Path]:
+    """Every source file under `repo_root` belonging to any detected language adapter's ecosystem."""
+    from resync.patch.ast_grep_runner import language_and_ecosystem_for_file
+
+    active_ecosystems = {adapter.ecosystem for adapter in get_adapters(repo_root)}
+    all_files = discover_code_files(repo_root)
+    return [
+        path
+        for path in all_files
+        if (info := language_and_ecosystem_for_file(path)) is not None and info[1] in active_ecosystems
+    ]
 
 
 def _norm_pkg_name(name: str) -> str:
@@ -272,7 +330,8 @@ def run_dependency_checks(repo_root: Path) -> list[DependencyFinding]:
     with httpx.Client(timeout=10.0) as client:
         items = discovered.items or [(pkg, discovered.ecosystem) for pkg in discovered.names]
         for package, eco in items:
-            result = verify_package(package, eco, repo_root, client=client)
+            locked_ver = discovered.locked_versions.get((package, eco))
+            result = verify_package(package, eco, repo_root, version=locked_ver, client=client)
             findings.append(DependencyFinding(package=package, result=result))
     return findings
 

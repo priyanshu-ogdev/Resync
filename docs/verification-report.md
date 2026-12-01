@@ -262,3 +262,22 @@ A two-pass deep audit of live Antigravity IDE (`~/.gemini/config/mcp_config.json
 - **Sandbox API & Platform Compatibility Fix**: Verified against installed `sandbox-runtime==0.2.0` (`sandbox_runtime/config.py`, `manager.py`) and replaced stale draft `NetworkRestrictionConfig` / `SandboxManager(...)` context-manager code in `src/resync/verification/sandbox.py` with the real `NetworkConfig` / `FilesystemConfig` / async `SandboxManager.initialize` + `wrap_with_sandbox` interface, plus accurate Windows `ModuleNotFoundError` (`resource`) platform diagnostics and Hypothesis property-test coverage.
 - **MCP Cold-Boot Speedup (`12.1s` → `2.2s`)**: Deferred `lancedb` (`6.08s`) and `fastembed` (`1.44s`) imports lazily inside `knowledge/store.py` and `knowledge/embeddings.py`, and skipped attaching HTTP Starlette dashboard routes on `stdio` transport (`server/app.py`), resolving a reproduced 15s handshake timeout in `tools/verify_install.py` and IDE startup.
 - **Documentation Integrity**: Audited and corrected over-broad claims across `README.md`, `docs/PRD.md`, `docs/multi-language-adapters.md`, `docs/architecture.md`, and `AGENTS.md` (clarifying `impact_map/` is an empty design placeholder, Kùzu `importers_of` is not yet queried in CLI/MCP, non-Python `extract_api_diff`/`resolve`/symbol scans are unimplemented, and measured cold latencies exceed 200ms while warm cached lookups meet 0.7–16ms).
+
+---
+
+## 14. External Polyglot & Antigravity Sync Audit (`D:\CognitAI`, December 2026)
+
+Resync's standalone non-MCP built-in CLI/engine APIs and Antigravity synchronization were exercised directly against an external Rust workspace + TypeScript VS Code extension (`D:\CognitAI`, 3 Cargo workspace crates + `Cargo.lock` + `extension/package.json` + `extension/package-lock.json` + 36 `.rs`/`.ts`/`.js` sources):
+
+1. **Lockfile-Scoped OSV & `crates.io` Slopsquat Gate (`verify_package`, `cli/scan.py`)**:
+   - Added real `crates.io/api/v1/crates/<name>` registry existence lookups (rejecting fabricated crate names with `package_not_found`) and added optional `version` filtering across `verify_package` and `run_dependency_checks` populated from `uv.lock`, `Cargo.lock`, and `package-lock.json`.
+   - On `D:\CognitAI`, this removed 12 historical-CVE false positives (e.g., patched `regex@1.13.1`), excluded internal local `{ path = "../cognit-core" }` workspace crates, and exposed real locked advisories previously missed (`axios@1.19.0`, `esbuild@0.19.12`, `tokio@1.53.1`, `pyo3@0.22.6`, `jsonwebtoken@9.3.1`, `chrono@0.4.45`).
+2. **TypeScript `ast-grep` Fix & Polyglot `sync` / Dashboard**:
+   - Fixed TypeScript/JS object-property rename YAML rules (`has.field: key` with `regex` matching `property_identifier`) and excluded Cargo `target/` in `_EXCLUDED_DIR_NAMES`.
+   - Wired `resync sync --tier mechanical`, `resync run`, and Starlette Dashboard (`/dashboard`) across active adapter source files (`files_scanned` updated from `0` to `43` on an isolated `D:\CognitAI` copy with seeded Rust/TS test probes; live AST rewrites verified for both `.rs` and `.ts`), and fixed `resync run` so flagged dependencies prevent a `"clean and compatible"` summary.
+3. **Antigravity Skill & Windows Executable Synchronization**:
+   - Bundled `src/resync/resources/SKILL.md` (`skills/resync/SKILL.md`) so `resync mcp-config-auto` and `scaffold_project_mcp_templates` sync both MCP JSON configs and Antigravity skills globally (`~/.gemini/config/skills/resync/SKILL.md`) and per workspace (`.agents/skills/resync/SKILL.md`), alongside hardened `installer/resync.exe` directory resolution (`SetCurrentDirectoryA("..")`) and atomic `MoveFileExA` shim upgrades.
+4. **Post-Hardening QA Verification**:
+   - **Unit + Property Suite**: `304 passed` in 24.35s (`pytest tests/unit -q`).
+   - **Integration Suite**: `113 passed` in 258.16s (`pytest tests/integration -q`).
+   - **Lint & Type Safety**: `ruff check .` (0 errors), `ruff format --check .` (155 files formatted), `mypy src/` (0 errors across 57 source files).

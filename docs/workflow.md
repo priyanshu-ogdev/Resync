@@ -56,8 +56,8 @@ This document details the complete end-to-end runtime lifecycle of Resync, traci
 ### Detailed Lifecycle Steps
 
 1. **Agent Interception (Real-Time Prevention)**:
-   Before committing to an import or dependency invocation, the coding agent calls Resync's deterministic MCP gate tools:
-   - [`verify_package`](../src/resync/server/tools.py): Verifies package existence, typosquatting risk, and known CVEs.
+   Before committing to an import or dependency invocation, the coding agent calls Resync's deterministic MCP gate tools (guided automatically in Google Antigravity by two-layer sync: `mcp_config.json` + synced `skills/resync/SKILL.md` in both `~/.gemini/config/` and `.agents/`):
+   - [`verify_package`](../src/resync/server/tools.py): Verifies package existence across PyPI, npm, and `crates.io` (plus OSV.dev advisory coverage across supported ecosystems with optional locked `version` scoping).
    - [`check_symbol_exists`](../src/resync/server/tools.py): Verifies that a function, class, or method exists in the pinned package version (failing closed as `check_unavailable` when `.resync/knowledge.lancedb` has not been seeded yet).
    - [`verify_patch_equivalence`](../src/resync/server/patch_verification.py): Confirms deterministic AST structural equivalence across call sites and import aliases without executing untrusted code.
    - [`explain_change`](../src/resync/server/tools.py): Returns root-cause narrative, inferred lockfile version context, decomposed trust scores, and remediation pathways.
@@ -66,8 +66,8 @@ This document details the complete end-to-end runtime lifecycle of Resync, traci
 2. **Structured Negative Feedback**:
    If an import or API call fails verification, Resync returns structured `VerificationResult` output with `suggested_replacement_raw` and trust breakdowns, prompting the agent to self-correct before writing broken code.
 
-3. **Scheduled Drift Sweeps**:
-   The background sweep (`resync check --explain` or `resync sync`) scans all 7 supported language manifests and AST call sites for deprecated usages, compiler warnings, and security advisories.
+3. **Scheduled Drift Sweeps (Standalone Non-MCP Engine)**:
+   Run natively without any MCP client or LLM via `resync check --explain`, `resync sync`, or `resync run`: parses manifests across 7 language adapters (`uv.lock`, `Cargo.lock`, `package-lock.json` version-scoped OSV checks), extracts Python AST symbol calls, and applies mechanical `ast-grep` rewrites across active adapter files (`.py`, `.rs`, `.ts`, `.tsx`, `.js`, `.jsx`).
 
 4. **Knowledge Retrieval**:
    For each flagged call site, the router retrieves structured `KnowledgeRecord` entries from the LanceDB vector store and Kùzu graph index via hybrid reciprocal rank fusion.

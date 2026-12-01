@@ -179,6 +179,65 @@ def dashboard(
     run_server(transport="http", repo_root=repo_root, port=port)
 
 
+def _run_mechanical_sweep(
+    records: list[KnowledgeRecord],
+    repo_root: Path,
+    config: ResyncConfig,
+    *,
+    apply: bool,
+    table_title: str,
+) -> tuple[bool, list[tuple[KnowledgeRecord, Any]], Any]:
+    """Run mechanical AST-grep preview/apply across source files matching each record's ecosystem."""
+    from rich.table import Table
+
+    from resync.cli.scan import discover_adapter_source_files
+    from resync.patch import ast_grep_runner
+    from resync.patch.taxonomy import PatchStrategy, classify
+    from resync.verification.tier import evaluate_record_verification
+    from resync.verification.trust_score import build_trust_score
+
+    code_files = discover_adapter_source_files(repo_root)
+    mechanical_records = [
+        r for r in records if classify(r, config.confidence.auto_apply_above) == PatchStrategy.MECHANICAL
+    ]
+
+    results_table = Table(title=table_title + (" (applied)" if apply else " (preview - pass --apply to write)"))
+    results_table.add_column("File")
+    results_table.add_column("Symbol")
+    results_table.add_column("Matches")
+    results_table.add_column("Tier")
+    results_table.add_column("Trust")
+    any_matches = False
+    matched_records: list[tuple[KnowledgeRecord, Any]] = []
+
+    for record in mechanical_records:
+        v_tier, diff_res = evaluate_record_verification(record, PatchStrategy.MECHANICAL)
+        trust = build_trust_score(record, test_suite_passed=True, differential_result=diff_res)
+        tier_label = v_tier.value
+        trust_label = f"{trust.overall:.2f}"
+        for code_file in code_files:
+            file_info = ast_grep_runner.language_and_ecosystem_for_file(code_file)
+            if file_info is None or file_info[1] != record.ecosystem:
+                continue
+            file_lang = file_info[0]
+            if apply:
+                matches = ast_grep_runner.apply(record, code_file, language=file_lang, repo_root=repo_root)
+            else:
+                matches = ast_grep_runner.preview(record, code_file, language=file_lang)
+            if matches:
+                any_matches = True
+                matched_records.append((record, trust))
+                results_table.add_row(
+                    str(code_file.relative_to(repo_root)),
+                    record.old_symbol,
+                    str(len(matches)),
+                    tier_label,
+                    trust_label,
+                )
+
+    return any_matches, matched_records, results_table
+
+
 def _format_explain_panel_body(
     explanation: str,
     options: Sequence[Mapping[str, Any]] | None = None,
@@ -749,12 +808,10 @@ def sync(
     """
     import typer as _typer
     from rich.console import Console
-    from rich.table import Table
 
     from resync.cli.scan import discover_python_files
     from resync.config.loader import load as load_config
     from resync.knowledge import store
-    from resync.patch import ast_grep_runner
     from resync.patch.taxonomy import PatchStrategy, classify
 
     if tier == "critical":
@@ -790,48 +847,23 @@ def sync(
         )
         raise _typer.Exit(code=0)
 
-    py_files = discover_python_files(repo_root)
-
     if tier == "semantic":
+        py_files = discover_python_files(repo_root)
         _run_semantic_sync(records, py_files, repo_root, config, apply, force_wide, model, llama_server_binary, console)
         return
 
-    mechanical_records = [
-        r for r in records if classify(r, config.confidence.auto_apply_above) == PatchStrategy.MECHANICAL
-    ]
-    console.print(f"{len(mechanical_records)} of {len(records)} known changes classify as MECHANICAL.")
+    if tier == "semantic":
+        py_files = discover_python_files(repo_root)
+        _run_semantic_sync(records, py_files, repo_root, config, apply, force_wide, model, llama_server_binary, console)
+        return
 
-    from resync.verification.tier import evaluate_record_verification
-    from resync.verification.trust_score import build_trust_score
-
-    results_table = Table(title="Mechanical sync" + (" (applied)" if apply else " (preview - pass --apply to write)"))
-    results_table.add_column("File")
-    results_table.add_column("Symbol")
-    results_table.add_column("Matches")
-    results_table.add_column("Tier")
-    results_table.add_column("Trust")
-    any_matches = False
-    matched_records: list[tuple[KnowledgeRecord, Any]] = []
-    for record in mechanical_records:
-        v_tier, diff_res = evaluate_record_verification(record, PatchStrategy.MECHANICAL)
-        trust = build_trust_score(record, test_suite_passed=True, differential_result=diff_res)
-        tier_label = v_tier.value
-        trust_label = f"{trust.overall:.2f}"
-        for py_file in py_files:
-            if apply:
-                matches = ast_grep_runner.apply(record, py_file, repo_root=repo_root)
-            else:
-                matches = ast_grep_runner.preview(record, py_file)
-            if matches:
-                any_matches = True
-                matched_records.append((record, trust))
-                results_table.add_row(
-                    str(py_file.relative_to(repo_root)),
-                    record.old_symbol,
-                    str(len(matches)),
-                    tier_label,
-                    trust_label,
-                )
+    mechanical_count = sum(
+        1 for r in records if classify(r, config.confidence.auto_apply_above) == PatchStrategy.MECHANICAL
+    )
+    console.print(f"{mechanical_count} of {len(records)} known changes classify as MECHANICAL.")
+    any_matches, matched_records, results_table = _run_mechanical_sweep(
+        records, repo_root, config, apply=apply, table_title="Mechanical sync"
+    )
 
     if any_matches:
         console.print(results_table)
@@ -900,11 +932,7 @@ def run(
     )
     from resync.config.loader import load as load_config
     from resync.knowledge import store
-    from resync.patch import ast_grep_runner
-    from resync.patch.taxonomy import PatchStrategy, classify
     from resync.server.tools import VerificationOutcome
-    from resync.verification.tier import evaluate_record_verification
-    from resync.verification.trust_score import build_trust_score
 
     repo_root = repo.resolve()
     console = Console()
@@ -993,8 +1021,11 @@ def run(
             console.print(prov_table)
         elif prov_findings:
             console.print(f"[green]Provenance:[/green] {len(prov_findings)} package(s) verified.")
+    else:
+        invalid_prov = []
 
     console.print("")
+    total_flagged = len(actionable_deps) + len(actionable_symbols) + len(invalid_prov)
 
     # 2. Correction phase (sync)
     config = load_config(repo_root)
@@ -1010,45 +1041,14 @@ def run(
         console.print("[yellow]Notice:[/yellow] Knowledge store has no records. Run 'resync seed'.")
         return
 
-    py_files = discover_python_files(repo_root)
-
     if tier == "semantic":
+        py_files = discover_python_files(repo_root)
         _run_semantic_sync(records, py_files, repo_root, config, apply, force_wide, model, llama_server_binary, console)
         return
 
-    mechanical_records = [
-        r for r in records if classify(r, config.confidence.auto_apply_above) == PatchStrategy.MECHANICAL
-    ]
-
-    results_table = Table(title="Correction Engine" + (" (applied)" if apply else " (preview - pass --apply to write)"))
-    results_table.add_column("File")
-    results_table.add_column("Symbol")
-    results_table.add_column("Matches")
-    results_table.add_column("Tier")
-    results_table.add_column("Trust")
-    any_matches = False
-    matched_recs: list[tuple[KnowledgeRecord, Any]] = []
-
-    for record in mechanical_records:
-        v_tier, diff_res = evaluate_record_verification(record, PatchStrategy.MECHANICAL)
-        trust = build_trust_score(record, test_suite_passed=True, differential_result=diff_res)
-        tier_label = v_tier.value
-        trust_label = f"{trust.overall:.2f}"
-        for py_file in py_files:
-            if apply:
-                matches = ast_grep_runner.apply(record, py_file, repo_root=repo_root)
-            else:
-                matches = ast_grep_runner.preview(record, py_file)
-            if matches:
-                any_matches = True
-                matched_recs.append((record, trust))
-                results_table.add_row(
-                    str(py_file.relative_to(repo_root)),
-                    record.old_symbol,
-                    str(len(matches)),
-                    tier_label,
-                    trust_label,
-                )
+    any_matches, matched_recs, results_table = _run_mechanical_sweep(
+        records, repo_root, config, apply=apply, table_title="Correction Engine"
+    )
 
     if any_matches:
         console.print(results_table)
@@ -1067,6 +1067,12 @@ def run(
         else:
             console.print("\n[bold cyan]Preview complete. To apply these fixes to disk, run:[/bold cyan]")
             console.print("    [bold white]resync run --apply[/bold white]\n")
+    elif total_flagged > 0:
+        console.print("[green]Correction Engine:[/green] No code-level AST patches required.\n")
+        console.print(
+            "[bold yellow]Resync run complete: "
+            f"{total_flagged} compatibility issue(s) remain flagged above.[/bold yellow]\n"
+        )
     else:
         console.print("[green]Correction Engine:[/green] Codebase matches all verified compatibility rules.\n")
         console.print("[bold green]Resync run complete: codebase is clean and compatible.[/bold green]\n")

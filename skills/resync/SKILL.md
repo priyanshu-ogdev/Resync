@@ -8,8 +8,8 @@ description: Use before writing an import, adding a dependency, or calling a lib
 
 # Resync
 
-Before writing any new import or dependency addition, call `verify_package` with the package name and the
-ecosystem (`pypi`, `npm`, `crates`, `go`, `maven`, `conan`). Before calling a function from an existing dependency, call
+Before writing any new import or dependency addition, call `verify_package` with the package name,
+ecosystem (`pypi`, `npm`, `crates`, `go`, `maven`, `conan`), and optional locked/target `version`. Before calling a function from an existing dependency, call
 `check_symbol_exists` with the fully-qualified symbol name (`module.Class.method` or `crate::module::symbol`) and the version pinned in the project's lockfile.
 When running Resync as a global MCP server (e.g. Antigravity's `~/.gemini/config/mcp_config.json`, Claude Desktop,
 or Windsurf), pass optional `repo_root` so pin policies and `.resync/knowledge.lancedb` resolve against the active workspace.

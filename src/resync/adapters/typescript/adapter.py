@@ -84,6 +84,43 @@ class TypeScriptAdapter(LanguageAdapter):
     def resolve(self, dependencies: list[Dependency], target_profile: str) -> ResolvedLockfile:
         return TSResolvedLockfile(dependencies=dependencies)
 
+    @staticmethod
+    def parse_package_lock(repo_path: Path) -> dict[str, str]:
+        """Map npm package names declared in package-lock.json files to locked versions."""
+        lock_files = find_manifest_files(repo_path, ["package-lock.json"], METADATA.exclude_dirs)
+        versions: dict[str, str] = {}
+        for lock_file in lock_files:
+            try:
+                with open(lock_file, encoding="utf-8") as f:
+                    data = json.load(f)
+            except (json.JSONDecodeError, OSError):
+                continue
+            if not isinstance(data, dict):
+                continue
+            packages = data.get("packages")
+            if isinstance(packages, dict):
+                for pkg_key, meta in packages.items():
+                    if not isinstance(pkg_key, str) or not isinstance(meta, dict):
+                        continue
+                    if not pkg_key.startswith("node_modules/"):
+                        continue
+                    # Top-level dependency entry (`node_modules/<name>` or `node_modules/@scope/name`),
+                    # skipping nested node_modules/.../node_modules/... transitive overrides.
+                    rest = pkg_key[len("node_modules/") :]
+                    if "node_modules/" in rest:
+                        continue
+                    ver = meta.get("version")
+                    if isinstance(ver, str) and ver and rest not in versions:
+                        versions[rest] = ver
+            legacy_deps = data.get("dependencies")
+            if isinstance(legacy_deps, dict):
+                for name, meta in legacy_deps.items():
+                    if isinstance(meta, dict):
+                        ver = meta.get("version")
+                        if isinstance(ver, str) and ver and name not in versions:
+                            versions[name] = ver
+        return versions
+
     def extract_api_diff(self, package: str, version_old: str, version_new: str) -> list[KnowledgeRecord]:
         raise NotImplementedError("extract_api_diff requires TS Compiler API wrapper execution.")
 

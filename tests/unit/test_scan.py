@@ -179,3 +179,44 @@ def test_resolve_pinned_version_normalizes_pep503_and_strips_req_comments(tmp_pa
     req_dir.mkdir()
     (req_dir / "requirements.txt").write_text("my_pkg[extra]==1.2.3 ; python_version >= '3.11'  # pinned for ci\n")
     assert resolve_pinned_version("my-pkg", req_dir) == "1.2.3"
+
+
+def test_discover_dependencies_reads_cargo_and_npm_lockfiles_and_skips_path_crates(tmp_path: Path) -> None:
+    (tmp_path / "Cargo.toml").write_text(
+        '[package]\nname = "app"\nversion = "0.1.0"\n'
+        '[dependencies]\ntokio = "1.37"\ncognit-core = { path = "./core" }\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "Cargo.lock").write_text(
+        '[[package]]\nname = "tokio"\nversion = "1.53.1"\n',
+        encoding="utf-8",
+    )
+    ext = tmp_path / "ext"
+    ext.mkdir()
+    (ext / "package.json").write_text('{"dependencies": {"esbuild": "^0.19.11"}}', encoding="utf-8")
+    (ext / "package-lock.json").write_text(
+        '{"lockfileVersion": 3, "packages": {"node_modules/esbuild": {"version": "0.19.12"}}}',
+        encoding="utf-8",
+    )
+
+    discovered = discover_dependencies(tmp_path)
+    assert ("cognit-core", "crates") not in discovered.items
+    assert ("tokio", "crates") in discovered.items
+    assert ("esbuild", "npm") in discovered.items
+    assert discovered.locked_versions[("tokio", "crates")] == "1.53.1"
+    assert discovered.locked_versions[("esbuild", "npm")] == "0.19.12"
+
+
+def test_discover_adapter_source_files_excludes_target_and_collects_polyglot(tmp_path: Path) -> None:
+    from resync.cli.scan import discover_adapter_source_files
+
+    (tmp_path / "Cargo.toml").write_text('[package]\nname = "demo"\nversion = "0.1.0"\n', encoding="utf-8")
+    (tmp_path / "package.json").write_text('{"dependencies": {"ts": "1.0.0"}}', encoding="utf-8")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "main.rs").write_text("fn main() {}\n", encoding="utf-8")
+    (tmp_path / "src" / "index.ts").write_text("export const x = 1;\n", encoding="utf-8")
+    (tmp_path / "target").mkdir()
+    (tmp_path / "target" / "generated.rs").write_text("fn skip() {}\n", encoding="utf-8")
+
+    found = {p.name for p in discover_adapter_source_files(tmp_path)}
+    assert found == {"main.rs", "index.ts"}
