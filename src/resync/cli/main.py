@@ -12,6 +12,8 @@ from typing import TYPE_CHECKING, Any
 import typer
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping, Sequence
+
     from rich.console import Console
 
     from resync.config.schema import ResyncConfig
@@ -177,6 +179,46 @@ def dashboard(
     run_server(transport="http", repo_root=repo_root, port=port)
 
 
+def _format_explain_panel_body(
+    explanation: str,
+    options: Sequence[Mapping[str, Any]] | None = None,
+    trust_breakdown: str = "",
+) -> str:
+    """Build a Rich-markup-escaped explainability panel body with optional trust and options."""
+    from rich.markup import escape as escape_markup
+
+    sections = [escape_markup(explanation)]
+    if trust_breakdown:
+        sections.append(escape_markup(trust_breakdown))
+    if options:
+        opt_lines = []
+        for opt in options:
+            cmd = f" (`{opt['command']}`)" if opt.get("command") else ""
+            opt_lines.append(escape_markup(f"  [{opt['action']}] {opt['title']}: {opt['description']}{cmd}"))
+        sections.append("\n".join(opt_lines))
+    return "\n\n".join(sections)
+
+
+def _print_remediation_options(console: Console, options: Sequence[Mapping[str, Any]]) -> None:
+    """Render remediation options safely with Rich markup escaping."""
+    from rich.markup import escape as escape_markup
+
+    console.print("\n[bold]Actionable Remediation Options:[/bold]")
+    for opt in options:
+        action = str(opt["action"])
+        color = (
+            "green"
+            if action == "Sync"
+            else ("magenta" if action == "Shift" else ("yellow" if action == "Pin" else "red"))
+        )
+        cmd = f" ([dim]{escape_markup(str(opt['command']))}[/dim])" if opt.get("command") else ""
+        console.print(
+            f"  [{color}]{escape_markup(f'[{action}]')}[/{color}] "
+            f"[bold]{escape_markup(str(opt['title']))}[/bold]: "
+            f"{escape_markup(str(opt['description']))}{cmd}"
+        )
+
+
 @app.command()
 def explain(
     target: str = typer.Argument(..., help="Symbol (e.g. transformers.pipeline) or package (e.g. requests) to explain"),
@@ -185,6 +227,7 @@ def explain(
 ) -> None:
     """Explain root causes, migration paths, decomposed trust scores, and remediation options for an API change."""
     from rich.console import Console
+    from rich.markup import escape as escape_markup
     from rich.panel import Panel
     from rich.table import Table
 
@@ -201,11 +244,20 @@ def explain(
         "green" if outcome == "ok" else ("yellow" if outcome in ("symbol_deprecated", "check_unavailable") else "red")
     )
 
-    console.print(f"\n[bold]Explainability Report: [{badge_style}]{data['target']}[/{badge_style}][/bold] ({kind})\n")
-    console.print(Panel(data["detail"], title=f"Verdict: {outcome.upper()}", border_style=badge_style))
+    console.print(
+        f"\n[bold]Explainability Report: [{badge_style}]{escape_markup(str(data['target']))}"
+        f"[/{badge_style}][/bold] ({escape_markup(str(kind))})\n"
+    )
+    console.print(
+        Panel(
+            escape_markup(str(data["detail"])),
+            title=f"Verdict: {escape_markup(str(outcome).upper())}",
+            border_style=badge_style,
+        )
+    )
 
     if data.get("explanation"):
-        console.print(f"\n[bold cyan]Root Cause & Analysis:[/bold cyan]\n{data['explanation']}\n")
+        console.print(f"\n[bold cyan]Root Cause & Analysis:[/bold cyan]\n{escape_markup(str(data['explanation']))}\n")
 
     tb = data.get("trust_breakdown")
     if tb:
@@ -226,16 +278,7 @@ def explain(
 
     options = data.get("options")
     if options:
-        console.print("\n[bold]Actionable Remediation Options:[/bold]")
-        for opt in options:
-            action = opt["action"]
-            color = (
-                "green"
-                if action == "Sync"
-                else ("magenta" if action == "Shift" else ("yellow" if action == "Pin" else "red"))
-            )
-            cmd = f" ([dim]{opt['command']}[/dim])" if opt.get("command") else ""
-            console.print(f"  [{color}][{action}][/{color}] [bold]{opt['title']}[/bold]: {opt['description']}{cmd}")
+        _print_remediation_options(console, options)
     console.print("")
 
 
@@ -377,12 +420,7 @@ def check(
         if explain:
             console.print("\n[bold]Dependency Explainability & Remediation Options:[/bold]")
             for f in actionable_deps:
-                opt_lines = []
-                if f.result.options:
-                    for opt in f.result.options:
-                        cmd = f" (`{opt['command']}`)" if opt.get("command") else ""
-                        opt_lines.append(f"  [{opt['action']}] {opt['title']}: {opt['description']}{cmd}")
-                body = (f.result.explanation or f.result.detail) + ("\n\n" + "\n".join(opt_lines) if opt_lines else "")
+                body = _format_explain_panel_body(f.result.explanation or f.result.detail, f.result.options)
                 console.print(
                     Panel(
                         body,
@@ -425,16 +463,7 @@ def check(
                     if tb
                     else ""
                 )
-                opt_lines = []
-                if sf.result.options:
-                    for opt in sf.result.options:
-                        cmd = f" (`{opt['command']}`)" if opt.get("command") else ""
-                        opt_lines.append(f"  [{opt['action']}] {opt['title']}: {opt['description']}{cmd}")
-                body = (
-                    (sf.result.explanation or sf.result.detail)
-                    + (f"\n\n{tb_str}" if tb_str else "")
-                    + ("\n\n" + "\n".join(opt_lines) if opt_lines else "")
-                )
+                body = _format_explain_panel_body(sf.result.explanation or sf.result.detail, sf.result.options, tb_str)
                 console.print(
                     Panel(
                         body,
@@ -910,7 +939,7 @@ def run(
         if explain:
             console.print("\n[bold]Dependency Explainability & Options:[/bold]")
             for f in actionable_deps:
-                body = f.result.explanation or f.result.detail
+                body = _format_explain_panel_body(f.result.explanation or f.result.detail, f.result.options)
                 console.print(Panel(body, title=f.package, border_style="yellow"))
     else:
         console.print(f"[green]Dependencies:[/green] No dependency issues ({len(dep_findings)} checked)")
@@ -944,7 +973,7 @@ def run(
                     if tb
                     else ""
                 )
-                body = (sf.result.explanation or sf.result.detail) + (f"\n\n{tb_str}" if tb_str else "")
+                body = _format_explain_panel_body(sf.result.explanation or sf.result.detail, sf.result.options, tb_str)
                 console.print(Panel(body, title=sf.symbol, border_style="yellow"))
     else:
         console.print(f"[green]Symbols:[/green] No broken symbol issues ({len(symbol_findings)} checked)")
@@ -1687,7 +1716,12 @@ def unpin(
     pkg = target.split(".", 1)[0] if ("." in target and ":" not in target and not target.startswith("@")) else target
     removed = remove_pin(repo_root, pkg) or (pkg != target and remove_pin(repo_root, target))
     if not removed:
-        console.print(f"[yellow]No active [[pin]] matched '{target}' in {repo_root / 'resync.toml'}.[/yellow]")
+        from rich.markup import escape as escape_markup
+
+        console.print(
+            f"[yellow]No active {escape_markup('[[pin]]')} matched '{escape_markup(target)}' "
+            f"in {escape_markup(str(repo_root / 'resync.toml'))}.[/yellow]"
+        )
         raise _typer.Exit(code=1)
     console.print(f"[green]Unpinned '{target}' from {repo_root / 'resync.toml'}.[/green]")
 

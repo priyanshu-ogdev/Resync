@@ -346,11 +346,14 @@ success "Resync CLI engine operational."
 # STAGE 3: Model Cache Pre-Warming & Knowledge Store Seeding
 stage 3 5 "Pre-Warming Embedding Model & Seeding Knowledge Store"
 
-if [ -n "$REPO_ROOT" ] && [ ! -f "resync.toml" ] && [ ! -f "../resync.toml" ]; then
-    run_with_spinner "Creating resync.toml configuration" run_resync init --yes --no-seed || true
+if [ -n "$REPO_ROOT" ]; then
+    if [ ! -f "resync.toml" ]; then
+        run_with_spinner "Creating resync.toml configuration" run_resync init --yes --no-seed || true
+    fi
+    run_with_spinner "Seeding built-in verified records into LanceDB store" run_resync seed || true
+else
+    step "Outside a repository directory — skipped local .resync seeding (run \`resync init\` inside your project)."
 fi
-
-run_with_spinner "Seeding built-in verified records into LanceDB store" run_resync seed || true
 
 configure_mcp_integrations() {
     if [ -n "$CLIENT" ]; then

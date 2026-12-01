@@ -19,6 +19,25 @@ def test_cli_explain_symbol(tmp_path: Path) -> None:
     assert "Decomposed Trust Score" in result.output
 
 
+def test_cli_explain_preserves_toml_double_brackets(tmp_path: Path, monkeypatch: object) -> None:
+    """Rich markup rendering must preserve literal [[pin]] and [[exception]] TOML section labels."""
+    from resync.knowledge import store
+    from resync.knowledge.seed_data import SEED_RECORDS
+
+    monkeypatch.setattr(store, "embed_document", lambda _t: [0.0] * store.EMBEDDING_DIM)  # type: ignore[attr-defined]
+    db_path = store.default_db_path(tmp_path)
+    db_path.parent.mkdir(parents=True)
+    store.upsert(store.get_or_create_table(store.connect(db_path)), SEED_RECORDS)
+
+    result = runner.invoke(
+        app,
+        ["explain", "transformers.PreTrainedModel.from_pretrained", "--repo", str(tmp_path)],
+    )
+    assert result.exit_code == 0, result.output
+    assert "[[pin]]" in result.output
+    assert "[[exception]]" in result.output
+
+
 def test_cli_dashboard_help() -> None:
     result = runner.invoke(app, ["dashboard", "--help"])
     assert result.exit_code == 0

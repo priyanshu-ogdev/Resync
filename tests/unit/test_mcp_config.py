@@ -361,6 +361,10 @@ class TestAdaptiveSchemaInferenceAndTargets:
         target_ids = {t.agent_id for t in targets}
         assert {"claude-code", "cursor", "vscode", "antigravity-workspace", "zed"} <= target_ids
 
+        (tmp_path / ".gemini").mkdir()
+        with_global_ag = {t.agent_id for t in detect_agent_config_targets(tmp_path, all_project_targets=True)}
+        assert {"antigravity-global", "antigravity-workspace"} <= with_global_ag
+
         (tmp_path / "opencode.json").write_text("{}", encoding="utf-8")
         with_opencode = {t.agent_id for t in detect_agent_config_targets(tmp_path)}
         assert "opencode" in with_opencode

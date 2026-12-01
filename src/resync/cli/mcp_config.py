@@ -507,18 +507,17 @@ def detect_agent_config_targets(repo_root: Path, *, all_project_targets: bool = 
     user_home = Path.home()
 
     # 1. Google Antigravity Global (~/.gemini/config/mcp_config.json)
-    if not all_project_targets:
-        gemini_cfg_dir = user_home / ".gemini" / "config"
-        if (user_home / ".gemini").exists() or gemini_cfg_dir.exists():
-            targets.append(
-                AgentConfigTarget(
-                    agent_id="antigravity-global",
-                    display_name="Google Antigravity (Global)",
-                    path=gemini_cfg_dir / "mcp_config.json",
-                    client_key="antigravity",
-                    is_global=True,
-                )
+    gemini_cfg_dir = user_home / ".gemini" / "config"
+    if (user_home / ".gemini").exists() or gemini_cfg_dir.exists():
+        targets.append(
+            AgentConfigTarget(
+                agent_id="antigravity-global",
+                display_name="Google Antigravity (Global)",
+                path=gemini_cfg_dir / "mcp_config.json",
+                client_key="antigravity",
+                is_global=True,
             )
+        )
 
     # 2. Google Antigravity Workspace (.agents/mcp_config.json)
     targets.append(
@@ -567,32 +566,30 @@ def detect_agent_config_targets(repo_root: Path, *, all_project_targets: bool = 
         )
 
     # 6. Claude Desktop (Global)
-    if not all_project_targets:
-        claude_desktop_file = _claude_desktop_path(repo_root)
-        if claude_desktop_file.parent.exists():
-            targets.append(
-                AgentConfigTarget(
-                    agent_id="claude-desktop",
-                    display_name="Claude Desktop",
-                    path=claude_desktop_file,
-                    client_key="claude-desktop",
-                    is_global=True,
-                )
+    claude_desktop_file = _claude_desktop_path(repo_root)
+    if claude_desktop_file.parent.exists():
+        targets.append(
+            AgentConfigTarget(
+                agent_id="claude-desktop",
+                display_name="Claude Desktop",
+                path=claude_desktop_file,
+                client_key="claude-desktop",
+                is_global=True,
             )
+        )
 
     # 7. Windsurf (~/.codeium/windsurf/mcp_config.json) (Global)
-    if not all_project_targets:
-        windsurf_file = _windsurf_path(repo_root)
-        if windsurf_file.parent.exists():
-            targets.append(
-                AgentConfigTarget(
-                    agent_id="windsurf",
-                    display_name="Windsurf",
-                    path=windsurf_file,
-                    client_key="windsurf",
-                    is_global=True,
-                )
+    windsurf_file = _windsurf_path(repo_root)
+    if windsurf_file.parent.exists():
+        targets.append(
+            AgentConfigTarget(
+                agent_id="windsurf",
+                display_name="Windsurf",
+                path=windsurf_file,
+                client_key="windsurf",
+                is_global=True,
             )
+        )
 
     # 8. Zed (.zed/settings.json)
     if all_project_targets or (repo_root / ".zed").exists():

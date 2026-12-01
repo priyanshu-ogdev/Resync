@@ -6,6 +6,16 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Windows Executable Hardening, Global Antigravity Auto-Config & CLI Rendering Fix
+- **Windows Installer & Executable Integration (`tools/installer.c`, `installer/resync.exe`, `installer/resync.sh`)**:
+  - Added automatic `SetCurrentDirectoryA("..")` when `installer/resync.exe` is launched or double-clicked from the `installer\` subdirectory so `uv sync`, `init`, `seed`, `doctor`, and `tools/verify_install.py` execute reliably at repository root.
+  - Replaced unsafe delete/copy shim replacement with atomic `MoveFileExA` rename-aside (`resync.exe.old`, `MOVEFILE_REPLACE_EXISTING` + `MOVEFILE_DELAY_UNTIL_REBOOT`), allowing seamless upgrades even while Antigravity or another IDE holds an open lock on `~/.local/bin/resync.exe`, and guarded `.cmd` fallback emission behind `!file_exists(shim_exe)` so `.cmd` wrappers never shadow the native binary.
+  - Guarded `resync seed` behind `in_repo` (`REPO_ROOT` in `installer/resync.sh`) so standalone installs outside a repository never seed stray `.resync/knowledge.lancedb/` folders, and updated the completion card ONNX description.
+- **Global Agent Auto-Configuration (`src/resync/cli/mcp_config.py`, `tests/unit/test_mcp_config.py`)**:
+  - Updated `detect_agent_config_targets` so `resync mcp-config-auto --all` includes detected global host configs (such as `~/.gemini/config/mcp_config.json` for Google Antigravity, Windsurf, and Claude Desktop) alongside workspace templates.
+- **CLI Rich Markup Escaping (`src/resync/cli/main.py`, `tests/unit/test_cli_explain.py`)**:
+  - Added Rich markup escaping across `explain`, `check --explain`, `run --explain`, and `unpin` (`_format_explain_panel_body` / `_print_remediation_options`) so literal TOML section syntax (`[[pin]]`, `[[exception]]`) is preserved instead of stripped to `[]`.
+
 ### Deep System Readiness Audit, Antigravity Workspace Skill, Bug Fixes & Leadership Docs
 - **Management & Technical Documentation Overhaul**:
   - Added [`docs/executive-and-technical-guide.md`](docs/executive-and-technical-guide.md) providing engineering leadership with an honest v0.1.0 Alpha readiness matrix, TCO/ROI breakdown, and phased rollout plan, alongside technical architecture flows, measured warm/cold latencies, and Antigravity integration guidance.

@@ -124,8 +124,8 @@ static void print_completion_card(const char *resync_cmd) {
     printf("  │  MCP Tools (5): verify_package, check_symbol_exists, explain_change... │\n");
     printf("  │  Dashboard:     http://127.0.0.1:8787/dashboard (diffs & trust scores) │\n");
     printf("  │  Agents Linked: Google Antigravity, Claude Code, Cursor, VS Code, Zed  │\n");
-    printf("  │  Knowledge:     14 verified records seeded (.resync/knowledge.lancedb) │\n");
-    printf("  │  Embedding:     nomic-embed-text-v1.5-Q (130 MB quantized ONNX)        │\n");
+    printf("  │  Knowledge:     14 curated seeds + on-demand Griffe AST diffing     │\n");
+    printf("  │  Embedding:     nomic-embed-text-v1.5-Q (quantized ONNX, zero-torch)   │\n");
     printf("  │  Architecture:  Stateless MCP 2026-07-28, zero-torch, 7 adapters      │\n");
     set_color(FOREGROUND_GREEN | FOREGROUND_INTENSITY);
     printf("  ├────────────────────────────────────────────────────────────────────────┤\n");
@@ -277,12 +277,22 @@ static void persist_user_path(const char *dir) {
 
 static void install_resync_shim(const char *local_bin, const char *target_exe) {
     char shim_exe[2048];
+    char old_exe[2048];
     char shim_cmd[2048];
     snprintf(shim_exe, sizeof(shim_exe), "%s\\resync.exe", local_bin);
+    snprintf(old_exe, sizeof(old_exe), "%s\\resync.exe.old", local_bin);
     snprintf(shim_cmd, sizeof(shim_cmd), "%s\\resync.cmd", local_bin);
 
-    /* Remove any orphaned resync.exe (e.g. from a deleted uv tool env) so it never shadows shims */
-    DeleteFileA(shim_exe);
+    CreateDirectoryA(local_bin, NULL);
+    DeleteFileA(old_exe);
+
+    /* Remove or rename-aside any existing/running resync.exe (Windows locks running .exe files,
+     * e.g. while Antigravity hosts `resync serve --transport stdio`, but permits MoveFileExA rename). */
+    if (!DeleteFileA(shim_exe) && file_exists(shim_exe)) {
+        if (MoveFileExA(shim_exe, old_exe, MOVEFILE_REPLACE_EXISTING)) {
+            MoveFileExA(old_exe, NULL, MOVEFILE_DELAY_UNTIL_REBOOT);
+        }
+    }
 
     if (CopyFileA(target_exe, shim_exe, FALSE)) {
         /* Native .exe trampoline launches reliably from GUI/Electron MCP hosts without cmd.exe */
@@ -290,10 +300,13 @@ static void install_resync_shim(const char *local_bin, const char *target_exe) {
         return;
     }
 
-    FILE *fp = fopen(shim_cmd, "w");
-    if (fp) {
-        fprintf(fp, "@echo off\n\"%s\" %%*\n", target_exe);
-        fclose(fp);
+    /* Do not create a shadowing resync.cmd if a working resync.exe already exists there */
+    if (!file_exists(shim_exe)) {
+        FILE *fp = fopen(shim_cmd, "w");
+        if (fp) {
+            fprintf(fp, "@echo off\n\"%s\" %%*\n", target_exe);
+            fclose(fp);
+        }
     }
 }
 
@@ -420,7 +433,13 @@ int main(int argc, char *argv[]) {
 
     print_header();
 
-    bool in_repo = file_exists("pyproject.toml") || file_exists("..\\pyproject.toml");
+    bool in_repo = file_exists("pyproject.toml");
+    if (!in_repo && file_exists("..\\pyproject.toml")) {
+        /* Double-clicking installer/resync.exe starts inside installer/ — move up to the repo root */
+        if (SetCurrentDirectoryA("..")) {
+            in_repo = file_exists("pyproject.toml");
+        }
+    }
     print_preflight(in_repo);
 
     /* Interactive Menu if run in TTY without explicit flags */
@@ -556,17 +575,21 @@ int main(int argc, char *argv[]) {
     /* STAGE 3: Model Cache Pre-Warming & Knowledge Store Seeding */
     print_stage(3, 5, "Pre-Warming Embedding Model & Seeding Knowledge Store");
 
-    /* Initialize resync.toml if repo lacks one (using --no-seed so seeding is cleanly animated below) */
-    if (in_repo && !file_exists("resync.toml") && !file_exists("..\\resync.toml")) {
-        char init_cmd[MAX_PATH + 64];
-        format_resync_cmd(init_cmd, sizeof(init_cmd), resync_cmd, "init --yes --no-seed");
-        run_command_animated(init_cmd, "Creating resync.toml configuration");
-    }
+    if (in_repo) {
+        /* Initialize resync.toml if repo lacks one (using --no-seed so seeding is cleanly animated below) */
+        if (!file_exists("resync.toml")) {
+            char init_cmd[MAX_PATH + 64];
+            format_resync_cmd(init_cmd, sizeof(init_cmd), resync_cmd, "init --yes --no-seed");
+            run_command_animated(init_cmd, "Creating resync.toml configuration");
+        }
 
-    /* Seed knowledge store */
-    char seed_cmd[MAX_PATH + 64];
-    format_resync_cmd(seed_cmd, sizeof(seed_cmd), resync_cmd, "seed");
-    run_command_animated(seed_cmd, "Seeding built-in verified records into LanceDB knowledge store");
+        /* Seed knowledge store inside target repository */
+        char seed_cmd[MAX_PATH + 64];
+        format_resync_cmd(seed_cmd, sizeof(seed_cmd), resync_cmd, "seed");
+        run_command_animated(seed_cmd, "Seeding built-in verified records into LanceDB knowledge store");
+    } else {
+        print_step("Outside a repository directory — skipped local .resync seeding (run `resync init` inside your project).");
+    }
 
     /* STAGE 4: AI Coding Agent MCP Auto-Configuration */
     if (!skip_mcp) {
