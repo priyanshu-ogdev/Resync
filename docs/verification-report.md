@@ -265,16 +265,16 @@ A two-pass deep audit of live Antigravity IDE (`~/.gemini/config/mcp_config.json
 
 ---
 
-## 14. External Polyglot & Antigravity Sync Audit (`D:\CognitAI`, December 2026)
+## 14. External Polyglot & Antigravity Sync Audit (`CognitAI`, December 2026)
 
-Resync's standalone non-MCP built-in CLI/engine APIs and Antigravity synchronization were exercised directly against an external Rust workspace + TypeScript VS Code extension (`D:\CognitAI`, 3 Cargo workspace crates + `Cargo.lock` + `extension/package.json` + `extension/package-lock.json` + 36 `.rs`/`.ts`/`.js` sources):
+Resync's standalone non-MCP built-in CLI/engine APIs and Antigravity synchronization were exercised directly against an external Rust workspace + TypeScript VS Code extension (`CognitAI`, 3 Cargo workspace crates + `Cargo.lock` + `extension/package.json` + `extension/package-lock.json` + 36 `.rs`/`.ts`/`.js` sources):
 
 1. **Lockfile-Scoped OSV & `crates.io` Slopsquat Gate (`verify_package`, `cli/scan.py`)**:
    - Added real `crates.io/api/v1/crates/<name>` registry existence lookups (rejecting fabricated crate names with `package_not_found`) and added optional `version` filtering across `verify_package` and `run_dependency_checks` populated from `uv.lock`, `Cargo.lock`, and `package-lock.json`.
-   - On `D:\CognitAI`, this removed 12 historical-CVE false positives (e.g., patched `regex@1.13.1`), excluded internal local `{ path = "../cognit-core" }` workspace crates, and exposed real locked advisories previously missed (`axios@1.19.0`, `esbuild@0.19.12`, `tokio@1.53.1`, `pyo3@0.22.6`, `jsonwebtoken@9.3.1`, `chrono@0.4.45`).
+   - On `CognitAI`, this removed 12 historical-CVE false positives (e.g., patched `regex@1.13.1`), excluded internal local `{ path = "../cognit-core" }` workspace crates, and exposed real locked advisories previously missed (`axios@1.19.0`, `esbuild@0.19.12`, `tokio@1.53.1`, `pyo3@0.22.6`, `jsonwebtoken@9.3.1`, `chrono@0.4.45`).
 2. **TypeScript `ast-grep` Fix & Polyglot `sync` / Dashboard**:
    - Fixed TypeScript/JS object-property rename YAML rules (`has.field: key` with `regex` matching `property_identifier`) and excluded Cargo `target/` in `_EXCLUDED_DIR_NAMES`.
-   - Wired `resync sync --tier mechanical`, `resync run`, and Starlette Dashboard (`/dashboard`) across active adapter source files (`files_scanned` updated from `0` to `43` on an isolated `D:\CognitAI` copy with seeded Rust/TS test probes; live AST rewrites verified for both `.rs` and `.ts`), and fixed `resync run` so flagged dependencies prevent a `"clean and compatible"` summary.
+   - Wired `resync sync --tier mechanical`, `resync run`, and Starlette Dashboard (`/dashboard`) across active adapter source files (`files_scanned` updated from `0` to `43` on an isolated `CognitAI` copy with seeded Rust/TS test probes; live AST rewrites verified for both `.rs` and `.ts`), and fixed `resync run` so flagged dependencies prevent a `"clean and compatible"` summary.
 3. **Antigravity Skill & Windows Executable Synchronization**:
    - Bundled `src/resync/resources/SKILL.md` (`skills/resync/SKILL.md`) so `resync mcp-config-auto` and `scaffold_project_mcp_templates` sync both MCP JSON configs and Antigravity skills globally (`~/.gemini/config/skills/resync/SKILL.md`) and per workspace (`.agents/skills/resync/SKILL.md`), alongside hardened `installer/resync.exe` directory resolution (`SetCurrentDirectoryA("..")`) and atomic `MoveFileExA` shim upgrades.
 4. **Post-Hardening QA Verification**:
